@@ -39,25 +39,33 @@ Inject power at both ends of a long strip.
 The sound effects come out of the **cabinet speaker**, not the phone. `sound.py` plays the clips in `sfx/` (8 kHz mono
 16-bit WAV, 20 clips, 342 KB on the Pico's flash) as PWM audio on one pin: a 122 kHz PWM carrier with 1024 levels,
 fed by DMA at 8000 samples a second, so the reels, buttons and LEDs never wait on it. A filter turns it into a normal
-line-level signal for the amp (a stereo TPA3110-type class-D board in this cabinet, 12 V):
+line-level signal for the amp. This cabinet has a stereo TPA3110-type class-D board on a 12 V adapter.
+
+**As wired now (no parts):** GP14 straight to the amp's **L input**, Pico GND to the **middle (ground)** input pin.
 
 ```
-GP14 ──[ 4.7 kΩ ]──┬──────────┬──────► amp L input hole
-                   │          │
-                [ 1 kΩ ]   [ 10 nF ]
-                   │          │
-Pico GND ──────────┴──────────┴──────► amp input ground (middle) hole
-
-12 V adapter ──► amp VCC / GND          speaker ──► L+ and L− only
+GP14 ───────────────► amp L input
+Pico GND ───────────► amp input ground (middle pin)
+12 V adapter ───────► amp VCC / GND          speaker ──► L+ and L− only
 ```
 
-- 4.7 kΩ over 1 kΩ cuts the Pico's 3.3 V swing to about 0.6 V, a safe line level, and with the 10 nF it is a
-  ~19 kHz low-pass that removes the 122 kHz PWM. The board has its own input capacitor, so no extra one is needed.
+- The PWM carrier is 122 kHz (1024 levels at 125 MHz), well above hearing, so the amp's own input stage and
+  the speaker don't reproduce it. The pin still swings the full 3.3 V, so the **volume starts at 3 of 10**. Turn it
+  up a step at a time on the app's Cabinet sound card. If it distorts, go back down or turn the amp's own knob down.
 - **Never tie L− or R− to ground** (or to each other): a class-D (BTL) output has no ground side, and shorting it
   can kill the amp. The speaker goes across L+ and L− only.
-- The Pico GND to the input ground hole is the only link between the Pico and the amp; the 12 V adapter powers the amp.
-- Want both channels? Wire R input to the same L input hole. Leave R+ / R− empty if there's only one speaker.
+- Want both channels? Wire R input to the same pin as L input.
 - The sound pin must not share a PWM slice with a servo (GP14 is slice 7; the servos use 0-2). `Not used` turns sound off.
+
+**Better, when you have the parts** (cleaner sound, less hiss, less chance of a whine): put a 4.7 kΩ resistor in
+the GP14 wire, and a 1 kΩ resistor and a 10 nF capacitor each from the L input to ground. That brings the level down
+to about 0.6 V and filters out the carrier. Then the volume can go higher.
+
+```
+GP14 ──[ 4.7 kΩ ]──┬──────────┬──────► amp L input
+                [ 1 kΩ ]   [ 10 nF ]
+Pico GND ──────────┴──────────┴──────► amp input ground
+```
 
 Which clip plays when (only one plays at a time; a higher-priority clip cuts off a lower one, results wait for the
 reel-stop click):

@@ -1,14 +1,15 @@
 # sound.py  -  cabinet sound effects for the one-Pico slot machine (MicroPython, RP2040 / RP2350)
 #
-# Plays the 8 kHz mono 16-bit WAV clips in sfx/ on the Pico's flash out of ONE GPIO as PWM audio:
-#   Pico audio pin (GP14) -- 4.7 kohm --+--------------> amp L input (the board has its own input cap)
-#                                       |        |
-#                                     1 kohm   10 nF
-#                                       |        |
-#   Pico GND ---------------------------+--------+-----> amp input GND
-# 4.7k/1k cuts the 3.3 V swing to ~0.6 V for the amp's line input, and with the 10 nF makes a ~19 kHz
-# low-pass that turns the 122 kHz PWM into a plain audio signal.
-#
+# Plays the 8 kHz mono 16-bit WAV clips in sfx/ on the Pico's flash out of ONE GPIO as PWM audio
+# (default GP14) into the cabinet amp's L input, Pico GND to the amp's input ground.
+# Direct wire works: the 122 kHz carrier is far above hearing and the amp's input stage. Keep the
+# volume low (default 3 of 10) because the pin swings the full 3.3 V. Better, when parts are at hand:
+#   GP14 -- 4.7 kohm --+-----------> amp L input
+#                      |      |
+#                   1 kohm  10 nF          (~0.6 V line level, ~19 kHz low-pass)
+#                      |      |
+#   Pico GND ----------+------+----> amp input ground
+
 # How it plays without stalling the game: the PWM runs at 122 kHz with 1024 levels, and one DMA
 # channel, paced by a DMA timer at the clip's sample rate, copies levels from a 2 KB ring buffer
 # into the PWM compare register. update() (called from the main loop) refills whichever half of the
@@ -34,6 +35,7 @@ DMA_TIMER0 = 0x50000000 + (0x440 if _RP2350 else 0x420)
 TREQ_TIMER0 = 0x3B
 # Volume 0-10 -> scale (256 = full scale). Roughly even steps to the ear.
 VOL_SCALE = (0, 4, 8, 14, 22, 34, 50, 72, 105, 160, 256)
+DEFAULT_VOLUME = 3
 
 
 @micropython.viper
@@ -102,7 +104,7 @@ class Sound:
     so a reel tick never cuts off the jackpot siren. Up to three clips can be queued to follow;
     playing a clip straight away (not queued) drops the queue."""
 
-    def __init__(self, pin, volume=7, on=True, rate=8000):
+    def __init__(self, pin, volume=DEFAULT_VOLUME, on=True, rate=8000):
         self.pin = pin
         self.volume = volume
         self.on = on

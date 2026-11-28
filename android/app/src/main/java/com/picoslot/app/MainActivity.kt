@@ -250,7 +250,7 @@ class MainActivity : Activity() {
             c.addView(soundToggle, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
             soundLabel = label("")
             c.addView(soundLabel, lp(top = 12))
-            soundBar = SeekBar(this).apply { max = 10; progress = 7 }
+            soundBar = SeekBar(this).apply { max = 10; progress = 3 }
             c.addView(soundBar, lp(top = 4))
             seek(soundBar, { "Volume · $it / 10" }, soundLabel) { v, final ->
                 if (final) { send("SND:VOL:$v"); ui.postDelayed(refresh, 300) }

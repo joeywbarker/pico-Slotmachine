@@ -15,9 +15,10 @@ Service, calibration and diagnostics console for the one-Pico slot machine (3 se
 
 ## Wiring the amp (stereo TPA3110-type board)
 
-GP14 → 4.7 kΩ → amp L input hole, with 1 kΩ and 10 nF from the L hole to ground. Pico GND to the middle (ground)
-input hole. The amp runs from a 12 V adapter on VCC / GND. Speaker on L+ and L− only; never tie L− or R− to ground.
-Full diagram in `combined/README.md`, *Cabinet sound*.
+GP14 straight to the amp's L input, Pico GND to the middle (ground) input pin. The amp runs from a 12 V adapter on
+VCC / GND. Speaker on L+ and L− only; never tie L− or R− to ground. Volume starts low (3 of 10) because the pin swings
+the full 3.3 V; turn it up on the Cabinet sound card. Optional later: 4.7 kΩ in the GP14 wire with 1 kΩ + 10 nF from L
+to ground for cleaner sound.
 
 Not yet run on the cabinet: the sound player was checked in a desktop simulation only.
 

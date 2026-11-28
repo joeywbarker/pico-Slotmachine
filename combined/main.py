@@ -90,7 +90,7 @@ DEFAULT_PINS = {
     "cashout": 10,   # cash-out / cancel bet
     "reset":    5,   # door-key reset switch (hold 3 s = change odds level)
     "motor":   11,   # output: novelty hopper motor through a MOSFET/relay
-    "audio":   14,   # PWM sound out -> 4.7k (1k + 10nF to GND) -> amp L input. Own PWM slice (7).
+    "audio":   14,   # PWM sound out -> amp L input (direct, or via 4.7k with 1k + 10nF to GND). PWM slice 7.
 }
 RESERVED_PINS = (23, 24, 25)
 REQUIRED_PINS = ("servo1", "servo2", "servo3", "led")
@@ -137,7 +137,7 @@ MAX_LEDS = 300
 DEFAULT_LEDS = 200
 DEFAULT_BRI = 100          # LED brightness cap 0-255 (100 = ~40%), keeps a full-white frame inside the PSU budget
 CONTINUOUS_SPAN_US = 450   # 360 servos: full-speed pulse distance from the stop pulse
-DEFAULT_VOLUME = 7         # cabinet sound 0-10
+DEFAULT_VOLUME = 3         # cabinet sound 0-10. Low on purpose: GP14 may go straight into the amp's line input
 
 
 def default_trims():
