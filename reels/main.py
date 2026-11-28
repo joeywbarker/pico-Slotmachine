@@ -35,13 +35,18 @@ STOP_PINS = (7, 8, 9)           # GP7, GP8, GP9 -> STOP buttons for reel 1, 2, 3
 # but every cheap 360 servo is a little different. If a reel creeps when it
 # should be stopped, nudge its value up or down by 5-10 until it stays still.
 NEUTRAL_US = [1500, 1500, 1500]
-# How far from neutral to drive when spinning (bigger = faster, max ~500).
-# Use a negative number to spin the other way.
-SPIN_OFFSET_US = 250
+# How far from neutral to drive when spinning (bigger = faster). Around 400-500
+# is full speed for most 360 servos; past that they don't get faster.
+# Use a negative number to spin the other way. Change it live by typing "speed 450".
+SPIN_OFFSET_US = 450
 # Give each reel a slightly different speed so they don't look identical.
 SPEED_VARIATION_US = (0, 20, -20)
-# Time to slow down to a stop after its button is pressed (0 = instant).
-SLOWDOWN_MS = 400
+# Real-reel feel: a short kick backwards, a quick ramp to full speed, a fast
+# slow-down when stopped and a little bounce back as it lands. 0 turns a step off.
+WINDUP_MS = 120                 # backwards "wind-up" before the spin
+SPINUP_MS = 250                 # time to reach full speed
+SLOWDOWN_MS = 60                # quick snap stop after its STOP is pressed (real reels stop fast)
+BOUNCE_MS = 60                  # short reverse "brake" kick as the reel lands
 
 # --- positional (180) servos ---
 # The reel jumps through these angles while "spinning" and stops on one.
@@ -110,36 +115,60 @@ class Servo:
 
 
 class ContinuousReel:
-    """360 degree servo: spin at a speed, stop at the neutral pulse."""
+    """360 degree servo with a slot-machine feel: wind-up, spin-up, spin,
+    slow-down, bounce. Speed is a pulse offset from the neutral (stopped) pulse."""
 
     def __init__(self, index):
+        self.index = index
         self.servo = Servo(SERVO_PINS[index])
         self.neutral = NEUTRAL_US[index]
-        self.spin_us = self.neutral + SPIN_OFFSET_US + SPEED_VARIATION_US[index]
+        self.set_speed(SPIN_OFFSET_US)
         self.spinning = False
+        self.started_at = None
         self.stopping_since = None
         self.servo.pulse_us(self.neutral)
+
+    def set_speed(self, offset):
+        self.spin_us = self.neutral + offset + SPEED_VARIATION_US[self.index]
+        self.sign = 1 if offset >= 0 else -1
 
     def start(self):
         self.spinning = True
         self.stopping_since = None
-        self.servo.pulse_us(self.spin_us)
+        self.started_at = time.ticks_ms()
+        self.update()
 
     def stop(self):
         if self.spinning:
             self.spinning = False
+            self.started_at = None
             self.stopping_since = time.ticks_ms()
 
     def update(self):
+        now = time.ticks_ms()
+        full = self.spin_us - self.neutral
+        if self.spinning and self.started_at is not None:
+            t = time.ticks_diff(now, self.started_at)
+            if t < WINDUP_MS:
+                self.servo.pulse_us(self.neutral - self.sign * 120)   # little kick backwards
+            elif t < WINDUP_MS + SPINUP_MS:
+                k = (t - WINDUP_MS) / SPINUP_MS                       # 0 -> 1
+                self.servo.pulse_us(self.neutral + full * k)
+            else:
+                self.servo.pulse_us(self.spin_us)
+                self.started_at = None                                # at full speed
+            return
         if self.stopping_since is None:
             return
-        elapsed = time.ticks_diff(time.ticks_ms(), self.stopping_since)
-        if SLOWDOWN_MS <= 0 or elapsed >= SLOWDOWN_MS:
+        t = time.ticks_diff(now, self.stopping_since)
+        if t < SLOWDOWN_MS:
+            k = 1 - t / SLOWDOWN_MS                                   # 1 -> 0
+            self.servo.pulse_us(self.neutral + full * k * k)          # eases off fast, then settles
+        elif t < SLOWDOWN_MS + BOUNCE_MS:
+            self.servo.pulse_us(self.neutral - self.sign * 100)       # bounce back as it lands
+        else:
             self.servo.pulse_us(self.neutral)
             self.stopping_since = None
-        else:
-            frac = 1 - elapsed / SLOWDOWN_MS          # 1 -> 0
-            self.servo.pulse_us(self.neutral + (self.spin_us - self.neutral) * frac)
 
 
 class PositionalReel:
@@ -251,7 +280,7 @@ def main():
     round_active = False
     pending = [""]
     print("Slot reels ready (%s mode). Press START." % SERVO_MODE)
-    print("Commands: start, stop1, stop2, stop3, payout")
+    print("Commands: start, stop1, stop2, stop3, payout, speed <n>")
     if payout and PAYOUT_ON_LINE_UP and SERVO_MODE == "continuous":
         print("Note: line-up payout needs positional servos (360 servos can't tell where they stopped).")
 
@@ -280,6 +309,17 @@ def main():
                     stop(int(cmd[-1]) - 1)
                 elif cmd == "payout" and payout:
                     payout.fire("command")
+                elif cmd.startswith("speed "):
+                    try:
+                        v = int(cmd.split()[1])
+                        for r in reels:
+                            if isinstance(r, ContinuousReel):
+                                r.set_speed(v)
+                                if r.spinning and r.started_at is None:
+                                    r.servo.pulse_us(r.spin_us)
+                        print("speed:", v)
+                    except (ValueError, IndexError):
+                        print("speed takes a number, e.g. speed 450")
             for r in reels:
                 r.update()
 

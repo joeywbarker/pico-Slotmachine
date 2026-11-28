@@ -37,7 +37,8 @@ Or with Thonny: open `combined/main.py` and save it to the Pico as `main.py`.
 - `NUM_LEDS`: number of LEDs. Set `COUNT_TEST = True` once to show the counting ruler at power-up, then back to `False`.
 - `BRIGHTNESS`: 0.0 to 1.0 cap (default 0.35).
 - Payout: `PAYOUT_ENABLED`, `PAYOUT_BUTTON_PIN`, `PAYOUT_ON_LINE_UP` (180° servos only), `PAYOUT_OUT_PIN`, `PAYOUT_OUT_MS`.
-- Reel tuning (`SPIN_OFFSET_US`, `NEUTRAL_US`, `SLOWDOWN_MS`…) and light timings are the same as in the two original projects.
+- Reel feel: `SPIN_OFFSET_US` (speed, default 450), `WINDUP_MS`, `SPINUP_MS`, `SLOWDOWN_MS` (60 ms snap stop), `BOUNCE_MS`.
+- Other reel tuning (`SPIN_OFFSET_US`, `NEUTRAL_US`, `SLOWDOWN_MS`…) and light timings are the same as in the two original projects.
 
 ## Control from the phone
 
@@ -49,6 +50,7 @@ Type these into Pico Flasher's **Send** box (or Thonny's shell) while it runs:
 | `payout` | the just-for-fun payout (wiggle + jackpot lights + motor) |
 | `show rainbow` / `marquee` / `comet` / `twinkle` / `breathe` | pick the attract light show |
 | `show auto` | cycle through all attract shows again |
+| `speed 450` | reel spin speed, live (360 servos: pulse offset, ~400-500 is full speed) |
 | `brightness 0.5` | change brightness until the next power-up |
 | `coin`, `win`, `bigwin`, `jackpot`, `attract`, `next`, `idle` | play any light show by hand |
 

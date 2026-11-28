@@ -110,9 +110,11 @@ You can also type `start`, `stop1`, `stop2` and `stop3` over USB to test without
 
 | Setting | What it changes |
 |---|---|
-| `SPIN_OFFSET_US` | Spin speed (bigger = faster, up to ~500). Negative reverses direction. |
+| `SPIN_OFFSET_US` | Spin speed (default 450; bigger = faster, most 360 servos top out around 400-500). Negative reverses direction. |
 | `SPEED_VARIATION_US` | Makes each reel spin at a slightly different speed. |
-| `SLOWDOWN_MS` | How long a reel takes to coast to a stop (0 = instant). |
+| `SLOWDOWN_MS` | How long a reel takes to stop after its STOP (default 60 ms, a quick snap like a real reel; 0 = instant). |
+| `WINDUP_MS`, `SPINUP_MS`, `BOUNCE_MS` | Real-reel feel: short backwards kick before spinning, ramp to full speed, little brake kick when it lands. 0 turns each off. |
+| `speed 450` (typed over USB) | Changes spin speed live without re-saving, to find the value you like. Then put it in `SPIN_OFFSET_US`. |
 | `NEUTRAL_US` | Per-reel "stopped" pulse for 360° servos. Adjust if a stopped reel creeps. |
 | `SYMBOL_ANGLES`, `STEP_MS` | Positional mode: where the symbols are and how fast it flicks through them. |
 
