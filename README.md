@@ -28,13 +28,15 @@ Nothing has been tested on real hardware yet.
 
 ## Pins
 
-- One-Pico build: servos GP0-GP2, START GP6, STOP GP7-GP9, PAYOUT button GP10, payout motor GP11, LED data GP15.
-- Two-Pico build: reels as above plus lights signal GP12; lights LED data GP0. Link reels GP12 to lights GP6 and join grounds.
+- One-Pico build: servos GP0 / GP2 / GP4 (separate PWM slices), lever GP3, MAX BET GP1, RESET GP5, BET GP6, STOP GP7-GP9, CASH OUT GP10, payout motor GP11, LED data GP15. Saved settings live in `config.json`.
+- Two-Pico build: reels on GP0-GP2 (reels/main.py) plus lights signal GP12; lights LED data GP0. Link reels GP12 to lights GP6 and join grounds.
 - Lights: LED data GP0, Uno serial in GP1, machine inputs GP2-GP8.
 
 ## Pico Slot phone app
 
-[`android/`](android/) is a standalone Android controller for the one-Pico build: SPIN, STOP 1-3, PAYOUT, light show picker,
-effects, speed and brightness sliders, and one-tap install of `combined/main.py` onto the Pico.
+[`android/`](android/) is the service console for the one-Pico build, in three tabs: **Bench & Play** (SPIN ALL / STOP ALL /
+STOP 1-3, light presets, brightness, mode), **Calibration** (servo trims with JOG, pin mapper, LED count, Save to Pico Flash,
+profiles) and **Diagnostics** (button monitor, LED strip tests, Reboot to BOOTSEL & Open Pico Flasher, install of
+`combined/main.py`, serial console). It speaks the newline protocol described in [`combined/README.md`](combined/README.md).
 Download the newest `PicoSlot-v1.0.N.apk` from [Releases](https://github.com/joeywbarker/pico-Slotmachine/releases/latest).
 Updates install over the previous version.

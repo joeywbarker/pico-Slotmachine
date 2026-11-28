@@ -8,24 +8,26 @@ The standalone versions in [`../reels`](../reels) and [`../lights`](../lights) s
 
 ## Wiring
 
-All pins live in the `PINS = {...}` block at the top of `main.py`, and the app's **Pin map** can change them
-(saved on the Pico as `pins.json`). Defaults:
+Default pins are in the `DEFAULT_PINS` block at the top of `main.py`. The app's **Calibration & Pinout** tab
+changes them live, and **Save to Pico Flash** keeps them in `config.json`. The three servos must sit on different
+RP2040 PWM slices (slice = GP ÷ 2, so GP0+GP1 or GP2+GP3 are refused), and GP23-GP25 can't be used. Defaults:
 
 | From | To (on the Pico / Waveshare RP2040) |
 |---|---|
-| Servo 1 / 2 / 3 orange (signal) | **GP0 / GP1 / GP2** |
+| Servo 1 / 2 / 3 orange (signal) | **GP0 / GP2 / GP4** (PWM slices 0, 1, 2) |
 | BET button (your old START) | **GP6** and G |
 | STOP reel 1 / 2 / 3 (skill-stop) buttons | **GP7 / GP8 / GP9** and G |
 | CASH OUT button (your old PAYOUT) | **GP10** and G |
 | Hopper / novelty motor driver (optional) | **GP11** → MOSFET gate (10 k pull-down) or relay module IN |
-| **New:** spin LEVER microswitch (optional) | **GP3** and G |
-| **New:** MAX BET button (optional) | **GP4** and G |
-| **New:** RESET / door-key switch (optional) | **GP5** and G |
+| Spin LEVER / spin button (`BS`) | **GP3** and G |
+| MAX BET button | **GP1** and G |
+| RESET / door-key switch | **GP5** and G |
 | LED strip DIN | **GP15** → 74AHCT125 level shifter → 330 Ω → strip DIN (a short wire straight from GP15 often works for a bench test) |
 | Servo red (+) and LED strip 5V | **+5V of the separate supply**, never the Pico's 3V3 |
 | Servo brown (−), LED strip GND, supply − | joined together and to a Pico **G** pin |
 
-Only the LED data moved (GP0 → GP15); the reels wiring is the same as the reels project you already tested.
+**Moved in firmware 2.0.0:** servo 2 GP1 → GP2, servo 3 GP2 → GP4, MAX BET GP4 → GP1, so no two servos share a PWM slice.
+If the Pico still has an old `pins.json` with servos on GP0/GP1/GP2, it is refused at boot and these defaults are used.
 
 **Power:** one 5 V supply can feed both. 100 LEDs at the 35% brightness cap draw about 2 A and three MG90S servos can spike past 1 A,
 so use **5 V, 6 A or more**, with a 1000 µF capacitor at the strip input and a 470-1000 µF capacitor across the servo rail.
@@ -37,18 +39,54 @@ With Pico Flasher on your phone: **</> Code → MicroPython live → GitHub → 
 (Install MicroPython first if the Pico doesn't have it: **Get MicroPython**, then flash the Raspberry Pi Pico `.uf2`.)
 Or with Thonny: open `combined/main.py` and save it to the Pico as `main.py`.
 
-## Settings (top of the file)
+## Saved settings (`config.json`)
 
-- `SERVO_MODE`: `"continuous"` (360° servos, what you tested) or `"positional"` (180°).
-- `NUM_LEDS`: number of LEDs (default 100). Easier: set it from the app's **LED count** box, which the Pico remembers in `leds.txt`. **Show ruler** helps you count.
-- `BRIGHTNESS`: 0.0 to 1.0 cap (default 0.35).
-- Payout: `PAYOUT_ENABLED`, `PAYOUT_BUTTON_PIN`, `PAYOUT_ON_LINE_UP` (180° servos only), `PAYOUT_OUT_PIN`, `PAYOUT_OUT_MS`.
-- Reel feel: `SPIN_OFFSET_US` (speed, default 450), `WINDUP_MS`, `SPINUP_MS`, `SLOWDOWN_MS` (60 ms snap stop), `BOUNCE_MS`.
-- Other reel tuning (`SPIN_OFFSET_US`, `NEUTRAL_US`, `SLOWDOWN_MS`…) and light timings are the same as in the two original projects.
+At power-up the Pico reads `config.json` (magic `PSLT`, version 1, checksum). If it's missing or damaged it uses the
+defaults (and, the first time, your old `leds.txt` / `pins.json` values), then starts Standalone at once. Nothing waits
+for USB. The file holds `led_count` (1-300, default 200), `max_brightness` (0-255 cap, default 100 ≈ 40%),
+`preset_id` (attract show), `servo_trims` (min / max / stop pulse in µs per reel) and `pin_map`. Changes from the app
+are live straight away but are only written to flash by **Save to Pico Flash** (`CFG:SAVE`) or **Reset Defaults**
+(`CFG:RESET`), so the flash isn't worn out by slider drags.
+
+**Servo trims:** 360° servos stop at the *stop* pulse and run full speed at *max* (default 1050 / 1950 / 1500 µs).
+If a stopped reel creeps, JOG its stop pulse a few µs at a time until it stays still, then save. 180° servos use
+*min* / *max* as 0° / 180°.
+
+Other settings at the top of `main.py`: `SERVO_MODE` (`"continuous"` 360° or `"positional"` 180°), `REEL_DIRECTION`,
+payout (`PAYOUT_ENABLED`, `PAYOUT_ON_LINE_UP`, `PAYOUT_OUT_MS`), reel feel (`WINDUP_MS`, `SPINUP_MS`, `SLOWDOWN_MS`,
+`BOUNCE_MS`) and light timings.
+
+**LEDs:** the strip is driven by a PIO state machine fed by DMA, so a 200-LED frame goes out in the background and
+never holds up the buttons. MicroPython builds without `rp2.DMA` feed the PIO from the CPU, and builds without PIO use
+the stock `neopixel` driver.
+
+## Service protocol (Pico Slot app 2.x)
+
+115200 baud, one command per line. Every command gets one reply: `OK:<msg>` or `ERR:<reason>`.
+
+| Command | Reply / does |
+|---|---|
+| `PING` | `PONG:FW=2.0.0` |
+| `GET:STATE` | `STATE:MODE=STANDALONE,LEDS=200,BRI=100,PRESET=auto,PINS=<13>,TRIMS=<9>,UPTIME=<s>,DIRTY=0,SERVO=CONT` |
+| `MODE:STANDALONE` / `MODE:DIAG` | DIAG gives the app the reels and reports buttons; it falls back to STANDALONE after 8 s without serial traffic (MicroPython can't see DTR, so silence is the disconnect signal) |
+| `SPIN:ALL` / `SPIN:1`..`3`, `STOP:ALL` / `STOP:1`..`3` | reel control (in STANDALONE they play the game: SPIN bets 1 if needed and pulls the lever) |
+| `JOG:1:-5` | moves reel 1's stop pulse by -5 µs and holds it there (reel must be stopped) |
+| `LED:PRESET:rainbow` | attract show: a built-in name, `auto`, or a custom preset name |
+| `LED:BRI:100` | brightness cap 0-255 |
+| `LED:TEST:RED` / `GREEN` / `BLUE` / `WALK` / `OFF` | strip test for 60 s (`OFF` = blackout); `LED:PRESET:...` ends it |
+| `CFG:LEDS:200` | LED count 1-300 |
+| `CFG:PINS:S1=0,S2=2,S3=4,LED=15,B1=7,B2=8,B3=9,BS=3` | any subset, plus `BET`, `MAXBET`, `CASH`, `RST`, `MOTOR` (`-1` = not used). Refuses duplicates (`ERR:DUPLICATE_PIN:GP7`), GP23-25 (`ERR:RESERVED_PIN:GP24`) and servos on one PWM slice (`ERR:PWM_SLICE_SHARED:S1,S2`), then switches pins live |
+| `CFG:TRIM:1:1050,1950,1500` | min, max, stop pulse for reel 1 |
+| `CFG:SAVE` / `CFG:RESET` | write live settings to flash / factory defaults (and save) |
+| `SYS:BOOTSEL` | `OK:REBOOTING_BOOTSEL`, then the Pico reboots into its USB boot drive for Pico Flasher |
+
+`PINS` in STATE are in the order S1 S2 S3 LED B1 B2 B3 BS BET MAXBET CASH RST MOTOR; `TRIMS` are min,max,stop for
+reels 1, 2, 3. In DIAG every cabinet button change is sent as `EVT:BTN:<id>:<1 pressed | 0 released>`
+(ids B1 B2 B3 BS BET MAXBET CASH RST).
 
 ## Pachislo game (stand-alone mode)
 
-When the app isn't connected (no command for 8 s) the cabinet plays a skill-stop game by itself, modelled on a Japanese
+At power-up (and 8 s after the app leaves DIAG mode) the cabinet plays a skill-stop game by itself, modelled on a Japanese
 pachislo machine. Credits are pretend play tokens: no money goes in or out, it's a decorative novelty.
 
 1. **Attract:** pachislo attract lights until someone presses BET.
@@ -63,7 +101,7 @@ pachislo machine. Credits are pretend play tokens: no money goes in or out, it's
 6. **CASH OUT** empties the meter with the payout wiggle, jackpot lights and motor pulse. The meter holds 50; more
    pulses the "hopper" motor. **RESET** (door key) clears everything; hold it 3 s to step the odds level 1-6.
 
-`mode auto` (default) / `mode app` / `mode pachislo` choose who owns the buttons. Tuning is in the PACHISLO block:
+`MODE:STANDALONE` (default) / `MODE:DIAG` choose who owns the buttons (older words: `mode auto` / `app` / `pachislo`). Tuning is in the PACHISLO block:
 `ODDS`, `PAY_*`, `REG_GAMES`, `BIG_GAMES`, `HOLD_TO_SPIN_MS`, `MIN_SPIN_MS`, `AUTO_STOP_MS`.
 
 ## Custom light patterns
@@ -72,10 +110,10 @@ The app's **New light pattern** editor (live preview, 9 animations, speed, 3 col
 keeps them in `presets.json`. **Use for…** puts a preset on any game moment (attract, idle, bet, spin, reach, win, reg,
 big, bonus, loss) instead of the built-in show.
 
-## Control from the phone
+## Older lowercase commands
 
-The **Pico Slot** app has buttons for all of this. You can also type these into Thonny's shell or Pico Flasher's **Send** box
-while it runs. The cabinet buttons keep working at the same time.
+These still work for Thonny's shell, Pico Flasher's **Send** box and Pico Slot app 1.x. The cabinet buttons keep working
+at the same time.
 
 | Command | Does |
 |---|---|
@@ -87,16 +125,16 @@ while it runs. The cabinet buttons keep working at the same time.
 | `payout` | the just-for-fun payout (wiggle + jackpot lights + motor) |
 | `show rainbow` / `marquee` / `comet` / `twinkle` / `breathe` | pick the attract light show |
 | `show auto` | cycle through all attract shows again |
-| `brightness 0.5` | change brightness until the next power-up |
+| `brightness 0.5` | brightness cap as 0-1 (same as `LED:BRI`) |
 | `coin`, `win`, `bigwin`, `jackpot`, `attract`, `next`, `idle` | play any light show by hand |
-| `leds 230` | how many LEDs your strip has; saved on the Pico (`leds.txt`) so it survives power-off |
+| `leds 230` | how many LEDs your strip has; saved in `config.json` straight away |
 | `ruler` | LED ruler for 30 s: every 10th LED red, 50th blue, 100th green; the last lit one is your count (`ruler off` ends it) |
-| `ping`, `status` | the Pico answers `HELLO picoslot 4 ...` and its reel state |
+| `ping`, `status` | the Pico answers `HELLO picoslot 5 ...` and its reel state |
 | `show attract` / `chase` / `strobe` / `jackpot` / `bonus` / `reels` | the new pachislo light shows |
 | `reach`, `reg`, `big`, `bonus`, `loss` | play those game light shows by hand |
-| `mode auto` / `app` / `pachislo` | who owns the cabinet buttons |
+| `mode standalone` / `diag` / `auto` / `app` / `pachislo` | who owns the cabinet buttons |
 | `bet`, `maxbet`, `lever`, `cashout`, `reset`, `odds 4`, `game` | pachislo buttons from the phone; `game` prints `GAME state credits bet games bonus odds mode` |
-| `pins` / `pinmap lever=12 reset=none` / `pinmap default` | show or change the pin map (saved, then the Pico restarts) |
+| `pins` / `pinmap lever=12 reset=none` / `pinmap default` | show or change the pin map (checked, switched live and saved) |
 | `preset save NAME TYPE SPEED c1 c2 c3`, `preset try ...`, `preset play NAME`, `preset use SLOT NAME`, `preset del NAME`, `preset list` | custom light patterns (TYPE: solid breathe chase comet strobe rainbow sparkle wipe gradient; colours as `ff8800`) |
 
 Every command gets an answer: `ok <command>`, or `error ...` if it wasn't understood. Whenever a reel starts or stops
@@ -104,13 +142,14 @@ Every command gets an answer: `ok <command>`, or `error ...` if it wasn't unders
 Spinning / Stopped indicators.
 
 **Speed:** 360° servos only change speed close to their stop point and are flat out by roughly 200-250 µs, so the percent
-is mapped on a curve (`SLOWEST_US` at 1%, `SPIN_OFFSET_US` at 100%). 50% is a clearly slower reel. Old-style
+is mapped on a curve (`SLOWEST_US` at 1%, the reel's max trim at 100%). 50% is a clearly slower reel. Old-style
 `speed 450` (a pulse offset) is still accepted.
 
 The payout and the pachislo credits are novelty effects only: no real gambling or money.
 
 ## Status
 
-Simulated on a computer (buttons, commands, line-up payout, light state changes and LED values all checked; the pachislo
-game, presets and pin map too). The pachislo mode, new shows, presets and pin map have not run on real hardware yet.
-The reels part is the same code you already ran on your servos.
+Firmware 2.0.0 (config.json, service protocol, PWM-slice checks, PIO/DMA LEDs, non-blocking payout wiggle) was checked
+in a computer simulation of the Pico: protocol replies, config save/reload/checksum, pin validation, DIAG timeout and
+the standalone game. It hasn't run on your cabinet yet; the game, light shows and reel motion code are the versions you
+already run.

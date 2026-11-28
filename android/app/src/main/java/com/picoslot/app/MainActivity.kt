@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
@@ -15,64 +16,94 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.view.HapticFeedbackConstants
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.AdapterView
+import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.SeekBar
+import android.widget.Spinner
 import android.widget.TextView
+import android.widget.Toast
 import java.util.concurrent.Executors
 
+/**
+ * Pico Slot: service, calibration and diagnostics console for the slot machine Pico.
+ * On connect it asks PING and GET:STATE and fills every control from the Pico's answer, so it never
+ * overwrites what is saved in the Pico's flash. Changes are live on the Pico; "Save to Pico Flash" keeps them.
+ */
 class MainActivity : Activity() {
 
     private lateinit var usb: UsbManager
+    private val worker = Executors.newSingleThreadExecutor()
+    private val ui = Handler(Looper.getMainLooper())
+    @Volatile private var link: SlotLink? = null
+    private var partial = ""
+
+    // what the Pico has told us
+    private var fw: String? = null                 // from PONG:FW=
+    private var legacyVersion = 0                  // from the older "HELLO picoslot <n>"
+    private var atPrompt = false                   // MicroPython ">>>" prompt: main.py isn't running
+    private var triedRestart = false
+    private var pingId = 0
+    private var state: PicoState? = null
+
+    // status bar
     private lateinit var dot: View
     private lateinit var status: TextView
-    private lateinit var console: TextView
-    private lateinit var connectButton: Button
+    private lateinit var unsaved: TextView
     private val controls = mutableListOf<View>()
 
-    private val worker = Executors.newSingleThreadExecutor()
-    @Volatile private var link: SlotLink? = null
-    private val consoleLines = ArrayDeque<String>()
-    private var partial = ""
-    private val ui = Handler(Looper.getMainLooper())
+    // tabs
+    private lateinit var pages: List<View>
+    private val tabButtons = mutableListOf<Button>()
 
-    // What the Pico tells us back. The app only trusts the slot program once it answers "ping".
-    private lateinit var controller: TextView
+    // Bench & Play
+    private val modeButtons = mutableMapOf<String, Button>()
     private val reelState = arrayOfNulls<TextView>(3)
+    private lateinit var chipRow: LinearLayout
+    private val chips = mutableMapOf<String, Button>()
+    private lateinit var briBar: SeekBar
+    private lateinit var briLabel: TextView
     private lateinit var speedBar: SeekBar
     private lateinit var speedLabel: TextView
-    private lateinit var ledCount: EditText
-    private var dragging = false
-    private var lastSpeedSent = 0L
-    private var programVersion = 0          // from "HELLO picoslot <n>", 0 = not heard yet
-    private var atPrompt = false            // saw MicroPython's ">>>" prompt: main.py isn't running
-    private var oldProgram = false          // saw output from the older slot program
-    private var triedRestart = false
-    private var checkId = 0
-    private val waitingFor = mutableMapOf<String, Long>()   // command -> time sent, until "ok <command>"
-
-    // Pachislo game, pin map and custom light patterns
     private lateinit var meter: TextView
-    private lateinit var gameInfo: TextView
-    private lateinit var gameMode: TextView
-    private lateinit var oddsBar: SeekBar
-    private lateinit var oddsLabel: TextView
     private lateinit var presetBox: LinearLayout
-    private val modeButtons = mutableMapOf<String, Button>()
     private var presets = mutableListOf<Preset>()
-    private val uses = mutableMapOf<String, String>()           // slot -> preset name, as the Pico reports
-    private var pins = linkedMapOf<String, String>()            // from the Pico's "PINS a=1 b=2" line
-    private val heartbeat = object : Runnable {
+    private val uses = mutableMapOf<String, String>()
+    private val dragging = mutableSetOf<SeekBar>()
+    private var lastDragSend = 0L
+
+    // Calibration & Pinout
+    private val trimBars = Array(3) { arrayOfNulls<SeekBar>(3) }
+    private val trimLabels = Array(3) { arrayOfNulls<TextView>(3) }
+    private val pinSpinners = mutableMapOf<String, Spinner>()
+    private val pinDraft = mutableMapOf<String, Int?>()
+    private var pinDraftEdited = false
+    private var settingPins = false
+    private lateinit var pinWarning: TextView
+    private lateinit var ledCount: EditText
+
+    // Diagnostics & Firmware
+    private val pills = mutableMapOf<String, TextView>()
+    private lateinit var monitorNote: TextView
+    private lateinit var fwLabel: TextView
+    private lateinit var console: TextView
+    private lateinit var consoleBox: LinearLayout
+    private val consoleLines = ArrayDeque<String>()
+
+    private val poll = object : Runnable {
         override fun run() {
             if (link == null) return
-            if (programVersion >= 4) send("hb", quiet = true)   // keeps the Pico in app mode
-            ui.postDelayed(this, 3000)
+            if (fw != null) send("GET:STATE", quiet = true)   // also keeps DIAG mode alive on the Pico
+            ui.postDelayed(this, POLL_MS)
         }
     }
 
@@ -96,56 +127,19 @@ class MainActivity : Activity() {
         usb = getSystemService(Context.USB_SERVICE) as UsbManager
         dot = findViewById(R.id.dot)
         status = findViewById(R.id.status)
-        console = findViewById(R.id.console)
-        connectButton = findViewById(R.id.connect)
-        connectButton.setOnClickListener { if (link == null) connect() else disconnect("Disconnected.") }
-
-        controller = findViewById(R.id.controller)
-        bind(findViewById(R.id.spinAll), "spin")
-        bind(findViewById(R.id.stopAll), "stop")
-        bind(findViewById(R.id.payout), "payout")
-        buildReels(findViewById(R.id.reels))
-
-        grid(findViewById(R.id.shows), listOf(
-            "Pachi attract" to "show attract", "Spin chase" to "show chase", "Win strobe" to "show strobe",
-            "Bonus jackpot" to "show jackpot", "Bonus games" to "show bonus", "Reel stripes" to "show reels",
-            "Rainbow" to "show rainbow", "Marquee" to "show marquee", "Comet" to "show comet",
-            "Twinkle" to "show twinkle", "Breathe" to "show breathe", "Cycle all" to "show auto"))
-        grid(findViewById(R.id.effects), listOf(
-            "Coin" to "coin", "Win" to "win", "Big win" to "bigwin",
-            "Reg bonus" to "reg", "Big bonus" to "big", "Reach" to "reach",
-            "Loss" to "loss", "Jackpot" to "jackpot", "Lights idle" to "idle"))
-
-        meter = findViewById(R.id.meter)
-        gameInfo = findViewById(R.id.gameInfo)
-        gameMode = findViewById(R.id.gameMode)
-        buildGame()
-        presetBox = findViewById(R.id.presets)
-        presets = Preset.load(this)
-        showPresets()
-        findViewById<Button>(R.id.newPattern).setOnClickListener { editPattern(null) }
-        findViewById<Button>(R.id.pinMap).setOnClickListener { pinMapDialog() }
-        controls += findViewById<View>(R.id.pinMap)
-
-        speedLabel = findViewById(R.id.speedLabel)
-        speedBar = findViewById(R.id.speed)
-        speedSlider()
-        val brightLabel = findViewById<TextView>(R.id.brightLabel)
-        slider(findViewById(R.id.brightness), 10, { "Brightness · ${it + 5}%" }, brightLabel) {
-            "brightness %.2f".format(java.util.Locale.US, (it + 5) / 100f)
+        unsaved = findViewById(R.id.unsaved)
+        findViewById<View>(R.id.statusBar).setOnClickListener {
+            if (link == null) connect() else confirm("Disconnect from the Pico?", "The cabinet keeps running on its own.", "Disconnect") {
+                disconnect("Disconnected.")
+            }
         }
-
-        ledCount = findViewById(R.id.ledCount)
-        findViewById<Button>(R.id.ledSet).setOnClickListener { setLeds() }
-        ledCount.setOnEditorActionListener { _, action, _ -> if (action == EditorInfo.IME_ACTION_DONE) { setLeds(); true } else false }
-        controls += ledCount
-        controls += findViewById<View>(R.id.ledSet)
-        bind(findViewById(R.id.ruler), "ruler")
-
-        findViewById<Button>(R.id.install).setOnClickListener { confirmInstall() }
-        controls += findViewById<View>(R.id.install)
-        findViewById<Button>(R.id.restart).setOnClickListener { restartProgram() }
-        controls += findViewById<View>(R.id.restart)
+        unsaved.setOnClickListener { selectTab(1) }
+        pages = listOf(findViewById(R.id.pageBench), findViewById(R.id.pageCal), findViewById(R.id.pageDiag))
+        buildTabs()
+        presets = Preset.load(this)
+        buildBench(findViewById(R.id.benchBox), findViewById(R.id.benchControls))
+        buildCalibration(findViewById(R.id.calBox))
+        buildDiagnostics(findViewById(R.id.diagBox))
 
         val filter = IntentFilter().apply {
             addAction(ACTION_PERMISSION)
@@ -155,6 +149,7 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
         else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(receiver, filter)
 
+        selectTab(getSharedPreferences("settings", MODE_PRIVATE).getInt("tab", 0))
         setConnected(false)
         log("Plug the slot machine Pico into the phone with a USB-C OTG cable.")
         connect()
@@ -167,166 +162,457 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         unregisterReceiver(receiver)
+        ui.removeCallbacksAndMessages(null)
         link?.close()
         worker.shutdown()
         super.onDestroy()
     }
 
-    // ---- UI helpers ----
+    // ================================================================ tabs
 
-    private fun bind(button: Button, command: String) {
-        button.setOnClickListener {
-            it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            send(command)
+    private fun buildTabs() {
+        val row = findViewById<LinearLayout>(R.id.tabs)
+        listOf("Bench & Play", "Calibration", "Diagnostics").forEachIndexed { i, label ->
+            val b = plainButton(label, 13f) { selectTab(i) }
+            tabButtons += b
+            row.addView(b, LinearLayout.LayoutParams(0, -1, 1f).apply { if (i > 0) marginStart = dp(6) })
         }
-        controls += button
     }
 
-    private fun ghost(label: String, command: String, tall: Boolean = false) = Button(this).apply {
-        text = label
-        isAllCaps = false
-        textSize = if (tall) 15f else 13f
-        setTextColor(getColor(R.color.text))
-        setBackgroundResource(R.drawable.bg_button_ghost)
-        stateListAnimator = null
-        minHeight = 0
-        minimumHeight = 0
-        bind(this, command)
+    private fun selectTab(i: Int) {
+        pages.forEachIndexed { n, v -> v.visibility = if (n == i) View.VISIBLE else View.GONE }
+        tabButtons.forEachIndexed { n, b ->
+            b.setBackgroundResource(if (n == i) R.drawable.bg_button_primary else R.drawable.bg_button_ghost)
+        }
+        getSharedPreferences("settings", MODE_PRIVATE).edit().putInt("tab", i).apply()
     }
 
-    /** Three columns: REEL n, its live state (from the Pico), START n and STOP n. */
-    private fun buildReels(row: LinearLayout) {
+    // ================================================================ Bench & Play
+
+    private fun buildBench(box: LinearLayout, bottom: LinearLayout) {
+        // Mode toggle
+        card(box, "Mode", "Standalone plays the pachislo game on the cabinet buttons. Diagnostic hands the reels to this app " +
+            "and shows button presses; the Pico goes back to Standalone 8 s after the app stops talking.").also { c ->
+            val line = LinearLayout(this)
+            listOf("STANDALONE" to "Standalone Mode", "DIAG" to "Diagnostic Mode").forEachIndexed { i, (m, label) ->
+                val b = plainButton(label) { send("MODE:$m") }
+                modeButtons[m] = b
+                controls += b
+                line.addView(b, LinearLayout.LayoutParams(0, dp(46), 1f).apply { if (i > 0) marginStart = dp(8) })
+            }
+            c.addView(line, lp(top = 12))
+        }
+
+        // Light presets and brightness
+        card(box, "Lights", null).also { c ->
+            chipRow = LinearLayout(this)
+            c.addView(HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(chipRow)
+            }, lp(top = 10))
+            buildChips()
+            briLabel = label("Master brightness")
+            c.addView(briLabel, lp(top = 14))
+            briBar = SeekBar(this).apply { max = 255 }
+            c.addView(briBar, lp(top = 4))
+            seek(briBar, { "Master brightness · $it / 255 (${it * 100 / 255}%)" }, briLabel) { v, final ->
+                if (final) send("LED:BRI:$v") else send("LED:BRI:$v", quiet = true)
+            }
+        }
+
+        // Spin speed (live, not saved on the Pico)
+        card(box, "Spin speed", null).also { c ->
+            speedLabel = label("")
+            c.addView(speedLabel, lp(top = 6))
+            speedBar = SeekBar(this).apply { max = 99; progress = getSharedPreferences("settings", MODE_PRIVATE).getInt("speed_pct", 100) - 1 }
+            c.addView(speedBar, lp(top = 4))
+            seek(speedBar, { "Spin speed · ${it + 1}%" }, speedLabel) { v, final ->
+                if (final) getSharedPreferences("settings", MODE_PRIVATE).edit().putInt("speed_pct", v + 1).apply()
+                send("speed ${v + 1}", quiet = !final)
+            }
+        }
+
+        // Pachislo game (STANDALONE)
+        card(box, "Pachislo game", "Works in Standalone Mode. Credits are pretend play tokens.").also { c ->
+            meter = TextView(this).apply {
+                textSize = 15f; typeface = Typeface.MONOSPACE; setTextColor(getColor(R.color.warn)); text = "CREDIT --   BET -   GAMES --"
+            }
+            c.addView(meter, lp(top = 10))
+            grid(c, listOf("BET +1" to "bet", "MAX BET" to "maxbet", "CASH OUT" to "cashout", "Payout show" to "payout"), cols = 4)
+        }
+
+        // Custom patterns (pattern editor)
+        card(box, "Custom light patterns", null).also { c ->
+            presetBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            c.addView(presetBox, lp(top = 10))
+            c.addView(plainButton("+ New light pattern") { editPattern(null) }, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(10) })
+            showPresets()
+        }
+
+        // Bottom panel: reel state, SPIN ALL / STOP ALL, STOP 1-3
+        val states = LinearLayout(this)
         for (i in 0 until 3) {
-            val n = i + 1
-            val col = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_HORIZONTAL
-                setBackgroundResource(R.drawable.bg_reel)
-                setPadding(dp(8), dp(10), dp(8), dp(8))
-            }
-            col.addView(TextView(this).apply {
-                text = "REEL $n"
-                textSize = 11f
-                letterSpacing = 0.18f
-                setTextColor(getColor(R.color.text_dim))
-                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-            })
-            val state = TextView(this).apply {
-                textSize = 13f
-                setPadding(0, dp(4), 0, dp(8))
-            }
-            reelState[i] = state
-            col.addView(state)
-            col.addView(ghost("Start $n", "spin$n"), LinearLayout.LayoutParams(-1, dp(44)))
-            col.addView(Button(this).apply {
-                text = "Stop $n"
-                isAllCaps = false
-                textSize = 13f
-                setTextColor(getColor(R.color.text))
-                setBackgroundResource(R.drawable.bg_button_stop)
-                stateListAnimator = null
-                minHeight = 0
-                minimumHeight = 0
-                bind(this, "stop$n")
-            }, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(6) })
-            row.addView(col, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) marginStart = dp(8) })
+            val v = TextView(this).apply { gravity = Gravity.CENTER; textSize = 12f }
+            reelState[i] = v
+            states.addView(v, LinearLayout.LayoutParams(0, -2, 1f))
         }
+        bottom.addView(states)
+        val big = LinearLayout(this)
+        big.addView(styledButton("SPIN ALL", R.drawable.bg_button_gold, 17f) { send("SPIN:ALL") }.also { controls += it },
+            LinearLayout.LayoutParams(0, dp(58), 1f))
+        big.addView(styledButton("STOP ALL", R.drawable.bg_button_stop, 17f) { send("STOP:ALL") }.also { controls += it },
+            LinearLayout.LayoutParams(0, dp(58), 1f).apply { marginStart = dp(8) })
+        bottom.addView(big, lp(top = 8))
+        val stops = LinearLayout(this)
+        for (i in 1..3) {
+            stops.addView(styledButton("STOP $i", R.drawable.bg_button_stop, 15f) { send("STOP:$i") }.also { controls += it },
+                LinearLayout.LayoutParams(0, dp(52), 1f).apply { if (i > 1) marginStart = dp(8) })
+        }
+        bottom.addView(stops, lp(top = 8))
         showReels(null)
     }
 
-    /** [spinning] = what the Pico reported, or null when we don't know (not connected / no answer). */
+    private val builtInShows = listOf(
+        "auto" to "Cycle all", "attract" to "Pachi attract", "chase" to "Spin chase", "strobe" to "Win strobe",
+        "jackpot" to "Bonus jackpot", "bonus" to "Bonus games", "reels" to "Reel stripes", "rainbow" to "Rainbow",
+        "marquee" to "Marquee", "comet" to "Comet", "twinkle" to "Twinkle", "breathe" to "Breathe")
+
+    private fun buildChips() {
+        chipRow.removeAllViews()
+        chips.clear()
+        (builtInShows + presets.map { it.name to "★ ${it.name}" }).forEachIndexed { i, (id, label) ->
+            val b = plainButton(label, 13f) { send("LED:PRESET:$id") }
+            b.setPadding(dp(14), 0, dp(14), 0)
+            chips[id] = b
+            controls += b
+            b.isEnabled = link != null; b.alpha = if (link != null) 1f else 0.45f
+            chipRow.addView(b, LinearLayout.LayoutParams(-2, dp(40)).apply { if (i > 0) marginStart = dp(6) })
+        }
+        markChip(state?.preset)
+    }
+
+    private fun markChip(id: String?) {
+        chips.forEach { (k, b) -> b.setBackgroundResource(if (k == id) R.drawable.bg_button_primary else R.drawable.bg_button_ghost) }
+    }
+
+    /** [spinning] = what the Pico reported, or null when we don't know. */
     private fun showReels(spinning: List<Boolean>?) {
         reelState.forEachIndexed { i, v ->
             val on = spinning?.getOrNull(i)
-            v?.text = when (on) { true -> "● Spinning"; false -> "● Stopped"; null -> "● —" }
+            v?.text = "REEL ${i + 1} " + when (on) { true -> "● spinning"; false -> "● stopped"; null -> "● —" }
             v?.setTextColor(getColor(when (on) { true -> R.color.ok; false -> R.color.text_dim; null -> R.color.idle }))
         }
     }
 
-    /** Spin speed in percent. Sent while dragging (a few times a second) so the reels change speed live. */
-    private fun speedSlider() {
-        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
-        speedBar.progress = prefs.getInt("speed_pct", 100) - 1
-        speedLabel.text = "Spin speed · ${speedBar.progress + 1}%"
-        speedBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
-                speedLabel.text = "Spin speed · ${p + 1}%"
-                val now = SystemClock.uptimeMillis()
-                if (fromUser && now - lastSpeedSent > 150) { lastSpeedSent = now; send("speed ${p + 1}", quiet = true) }
-            }
-            override fun onStartTrackingTouch(s: SeekBar) { dragging = true }
-            override fun onStopTrackingTouch(s: SeekBar) {
-                dragging = false
-                prefs.edit().putInt("speed_pct", s.progress + 1).apply()
-                send("speed ${s.progress + 1}")
-            }
-        })
-        controls += speedBar
-    }
+    // ================================================================ Calibration & Pinout
 
-    // ---- Pachislo game ----
-
-    private fun buildGame() {
-        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
-        val modes = findViewById<LinearLayout>(R.id.modes)
-        val line = LinearLayout(this)
-        listOf("auto" to "Auto", "app" to "App control", "pachislo" to "Pachislo game").forEachIndexed { i, (m, label) ->
-            val b = ghost(label, "mode $m")
-            b.setOnClickListener {
-                it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                prefs.edit().putString("mode", m).apply()
-                send("mode $m")
-                markMode(m)
+    private fun buildCalibration(box: LinearLayout) {
+        for (r in 0 until 3) {
+            card(box, "Reel ${r + 1} servo trim", if (r == 0) "360° servos: Stop = standing still, Max = full speed. " +
+                "If a stopped reel creeps, JOG its stop pulse until it holds still. 180° servos: Min/Max = 0°/180°." else null).also { c ->
+                listOf("Min", "Max", "Stop").forEachIndexed { k, name ->
+                    val l = label("$name · — µs")
+                    trimLabels[r][k] = l
+                    c.addView(l, lp(top = if (k == 0) 10 else 8))
+                    val bar = SeekBar(this).apply { max = TRIM_MAX - TRIM_MIN }
+                    trimBars[r][k] = bar
+                    c.addView(bar, lp(top = 2))
+                    seek(bar, { "$name · ${it + TRIM_MIN} µs" }, l) { _, final -> if (final) sendTrim(r, k) }
+                }
+                val jog = LinearLayout(this)
+                listOf(-10, -1, 1, 10).forEachIndexed { i, d ->
+                    val b = plainButton(if (d > 0) "+$d µs" else "$d µs", 13f) { send("JOG:${r + 1}:$d") }
+                    controls += b
+                    jog.addView(b, LinearLayout.LayoutParams(0, dp(42), 1f).apply { if (i > 0) marginStart = dp(6) })
+                }
+                c.addView(label("JOG stop pulse (reel must be stopped)"), lp(top = 12))
+                c.addView(jog, lp(top = 6))
             }
-            modeButtons[m] = b
-            line.addView(b, LinearLayout.LayoutParams(0, dp(44), 1f).apply { if (i > 0) marginStart = dp(8) })
         }
-        modes.addView(line)
-        markMode(prefs.getString("mode", "auto") ?: "auto")
-        grid(findViewById(R.id.gameButtons), listOf(
-            "BET +1" to "bet", "MAX BET" to "maxbet", "LEVER ⟳" to "lever",
-            "CASH OUT" to "cashout", "Reset (door key)" to "reset", "Status" to "game"))
 
-        oddsBar = findViewById(R.id.odds)
-        oddsLabel = findViewById(R.id.oddsLabel)
-        oddsBar.progress = prefs.getInt("odds", 3) - 1
-        oddsLabel.text = "Odds level · ${oddsBar.progress + 1} of 6"
-        oddsBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) { oddsLabel.text = "Odds level · ${p + 1} of 6" }
-            override fun onStartTrackingTouch(s: SeekBar) {}
-            override fun onStopTrackingTouch(s: SeekBar) {
-                prefs.edit().putInt("odds", s.progress + 1).apply()
-                send("odds ${s.progress + 1}")
+        card(box, "Pinout", "Already-used GPIOs are greyed out and GP23-GP25 can't be picked. " +
+            "Servos on one PWM slice (GP0+GP1, GP2+GP3...) get a warning; the Pico refuses them.").also { c ->
+            pinWarning = TextView(this).apply { textSize = 13f; setTextColor(getColor(R.color.warn)); visibility = View.GONE }
+            c.addView(pinWarning, lp(top = 8))
+            Pins.ROLES.forEach { role ->
+                val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                row.addView(TextView(this).apply {
+                    text = "${role.label}  (${role.key})"; textSize = 14f; setTextColor(getColor(R.color.text))
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                val sp = Spinner(this, Spinner.MODE_DROPDOWN).apply { setBackgroundResource(R.drawable.bg_field) }
+                sp.adapter = PinAdapter(role)
+                sp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                    override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                        if (settingPins) return
+                        val gp = (sp.adapter as PinAdapter).gpAt(pos)
+                        if (pinDraft[role.key] == gp) return
+                        pinDraft[role.key] = gp
+                        pinDraftEdited = true
+                        refreshPins()
+                    }
+                    override fun onNothingSelected(p: AdapterView<*>?) {}
+                }
+                pinSpinners[role.key] = sp
+                controls += sp
+                row.addView(sp, LinearLayout.LayoutParams(dp(120), dp(42)))
+                c.addView(row, lp(top = 8))
             }
-        })
-        controls += oddsBar
-    }
+            val line = LinearLayout(this)
+            line.addView(plainButton("Undo pin edits") { pinDraftEdited = false; state?.let { loadPins(it.pins) } },
+                LinearLayout.LayoutParams(0, dp(44), 1f))
+            line.addView(styledButton("Apply pins", R.drawable.bg_button_primary, 14f) {
+                send(Pins.command(pinDraft)); pinDraftEdited = false
+            }.also { controls += it }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginStart = dp(8) })
+            c.addView(line, lp(top = 12))
+        }
 
-    private fun markMode(m: String) {
-        modeButtons.forEach { (k, b) ->
-            b.setBackgroundResource(if (k == m) R.drawable.bg_button_primary else R.drawable.bg_button_ghost)
+        card(box, "LED strip", "How many LEDs the strip has (1-300). The ruler lights every 10th LED red, 50th blue, 100th green.").also { c ->
+            val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            ledCount = EditText(this).apply {
+                hint = "200"; isSingleLine = true; inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                imeOptions = EditorInfo.IME_ACTION_DONE; gravity = Gravity.CENTER
+                setTextColor(getColor(R.color.text)); setHintTextColor(getColor(R.color.text_dim)); setBackgroundResource(R.drawable.bg_field)
+                setOnEditorActionListener { _, a, _ -> if (a == EditorInfo.IME_ACTION_DONE) { setLeds(); true } else false }
+            }
+            controls += ledCount
+            line.addView(ledCount, LinearLayout.LayoutParams(dp(90), dp(44)))
+            line.addView(plainButton("Set") { setLeds() }.also { controls += it }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginStart = dp(8) })
+            line.addView(plainButton("Show ruler") { send("ruler") }.also { controls += it }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginStart = dp(8) })
+            c.addView(line, lp(top = 10))
+        }
+
+        card(box, "Save", "Everything above is live on the Pico straight away. Save it to the Pico's flash so it survives power-off.").also { c ->
+            c.addView(styledButton("Save to Pico Flash", R.drawable.bg_button_primary, 16f) { send("CFG:SAVE") }.also { controls += it },
+                LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(12) })
+            c.addView(plainButton("Reset Defaults") {
+                confirm("Reset the Pico to factory defaults?",
+                    "LED count 200, brightness 100, default pins (servos GP0/GP2/GP4) and trims, saved to flash straight away.", "Reset") {
+                    send("CFG:RESET")
+                }
+            }.also { controls += it }, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(8) })
+        }
+
+        card(box, "Profiles on this phone", "Keep named setups like \"Main Cabinet 200-LED\" or \"Bench Test\". " +
+            "Loading one sends it to the Pico live; then Save to Pico Flash.").also { c ->
+            val line = LinearLayout(this)
+            line.addView(plainButton("Save profile…") { saveProfile() }.also { controls += it }, LinearLayout.LayoutParams(0, dp(44), 1f))
+            line.addView(plainButton("Load profile…") { loadProfile() }.also { controls += it },
+                LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginStart = dp(8) })
+            c.addView(line, lp(top = 10))
         }
     }
 
-    /** "GAME <state> <credits> <bet> <games> <bonus left> <odds> <mode>" */
-    private fun showGame(p: List<String>) {
-        val credits = p.getOrNull(2) ?: "--"
-        val bet = p.getOrNull(3) ?: "-"
-        val games = p.getOrNull(4) ?: "--"
-        val bonus = p.getOrNull(5)?.toIntOrNull() ?: 0
-        meter.text = "CREDIT %2s   BET %s   GAMES %s".format(credits, bet, games)
-        gameInfo.text = when (p.getOrNull(1)) {
-            "attract" -> "Attract · press BET to drop in a play token"
-            "ready" -> if (bonus > 0) "★ BONUS · $bonus free games left · pull the LEVER" else "Ready · BET up to 3, then pull the LEVER"
-            "spin" -> "Reels spinning · press STOP 1, 2, 3"
-            "result" -> "Paying out…"
-            else -> ""
+    /** Pin dropdown for one role: "Not used" (optional pins), then GP0-GP29 without GP23-25; GPIOs other pins use are disabled. */
+    private inner class PinAdapter(val role: PinRole) : BaseAdapter() {
+        private val items: List<Int?> = (if (role.required) emptyList() else listOf<Int?>(null)) + Pins.USABLE
+        fun gpAt(pos: Int) = items[pos]
+        fun positionOf(gp: Int?) = items.indexOf(gp).coerceAtLeast(0)
+        private fun taken(gp: Int?) = gp != null && pinDraft.any { (k, v) -> k != role.key && v == gp }
+        override fun getCount() = items.size
+        override fun getItem(pos: Int) = items[pos]
+        override fun getItemId(pos: Int) = pos.toLong()
+        override fun areAllItemsEnabled() = false
+        override fun isEnabled(pos: Int) = !taken(items[pos])
+        private fun labelFor(pos: Int) = items[pos]?.let { "GP$it" } ?: "Not used"
+        override fun getView(pos: Int, convert: View?, parent: ViewGroup?) = (convert as? TextView ?: TextView(this@MainActivity)).apply {
+            text = labelFor(pos); textSize = 14f; gravity = Gravity.CENTER; setTextColor(getColor(R.color.text))
         }
-        p.getOrNull(6)?.toIntOrNull()?.let { if (!oddsBar.isPressed) { oddsBar.progress = it - 1 } }
-        p.getOrNull(7)?.let { markMode(it) }
+        override fun getDropDownView(pos: Int, convert: View?, parent: ViewGroup?) = (convert as? TextView ?: TextView(this@MainActivity)).apply {
+            val used = taken(items[pos])
+            text = labelFor(pos) + if (used) "  (in use)" else ""
+            textSize = 15f; setPadding(dp(16), dp(12), dp(16), dp(12))
+            setBackgroundColor(getColor(R.color.card))
+            setTextColor(getColor(if (used) R.color.idle else R.color.text))
+        }
     }
 
-    // ---- custom light patterns ----
+    private fun loadPins(pins: Map<String, Int?>) {
+        pinDraft.clear()
+        pinDraft.putAll(pins)
+        settingPins = true
+        Pins.ROLES.forEach { r -> pinSpinners[r.key]?.let { sp -> sp.setSelection((sp.adapter as PinAdapter).positionOf(pins[r.key])) } }
+        settingPins = false
+        refreshPins()
+    }
+
+    private fun refreshPins() {
+        pinSpinners.values.forEach { (it.adapter as BaseAdapter).notifyDataSetChanged() }
+        val warn = Pins.sliceWarnings(pinDraft)
+        pinWarning.text = warn.joinToString("\n") { "⚠ $it" } + if (pinDraftEdited) "\nPin edits not sent yet: tap Apply pins." else ""
+        pinWarning.visibility = if (warn.isNotEmpty() || pinDraftEdited) View.VISIBLE else View.GONE
+    }
+
+    /** Sends one reel's trim, keeping Min ≤ Stop ≤ Max around the slider that moved ([moved] 0 min, 1 max, 2 stop). */
+    private fun sendTrim(r: Int, moved: Int) {
+        val v = IntArray(3) { (trimBars[r][it]?.progress ?: 0) + TRIM_MIN }
+        when (moved) {
+            0 -> { if (v[0] >= v[1]) v[0] = v[1] - 1; if (v[2] < v[0]) v[2] = v[0] }
+            1 -> { if (v[1] <= v[0]) v[1] = v[0] + 1; if (v[2] > v[1]) v[2] = v[1] }
+            else -> v[2] = v[2].coerceIn(v[0], v[1])
+        }
+        showTrim(r, v)
+        send("CFG:TRIM:${r + 1}:${v[0]},${v[1]},${v[2]}")
+    }
+
+    private fun showTrim(r: Int, v: IntArray) {
+        listOf("Min", "Max", "Stop").forEachIndexed { k, name ->
+            val bar = trimBars[r][k] ?: return@forEachIndexed
+            if (bar in dragging) return@forEachIndexed
+            bar.progress = v[k] - TRIM_MIN
+            trimLabels[r][k]?.text = "$name · ${v[k]} µs"
+        }
+    }
+
+    private fun setLeds() {
+        val n = ledCount.text.toString().trim().toIntOrNull()
+        if (n == null || n !in 1..300) return toast("Type how many LEDs the strip has (1-300).")
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(ledCount.windowToken, 0)
+        ledCount.clearFocus()
+        send("CFG:LEDS:$n")
+    }
+
+    private fun saveProfile() {
+        val s = state ?: return toast("Connect to the Pico first, so the profile has its settings.")
+        val name = EditText(this).apply {
+            hint = "Main Cabinet 200-LED"; isSingleLine = true
+            setTextColor(getColor(R.color.text)); setHintTextColor(getColor(R.color.text_dim))
+        }
+        AlertDialog.Builder(this).setTitle("Save the Pico's settings as")
+            .setView(LinearLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(name, LinearLayout.LayoutParams(-1, -2)) })
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                val n = name.text.toString().trim().ifEmpty { "Profile ${Profile.load(this).size + 1}" }
+                Profile.save(this, Profile.load(this).filter { it.name != n } + Profile.from(n, s))
+                toast("Saved profile \"$n\" on this phone.")
+            }.show()
+    }
+
+    private fun loadProfile() {
+        val list = Profile.load(this)
+        if (list.isEmpty()) return toast("No profiles yet. Save one first.")
+        AlertDialog.Builder(this).setTitle("Load profile")
+            .setItems(list.map { "${it.name} · ${it.leds} LEDs" }.toTypedArray()) { _, i ->
+                list[i].commands().forEach { send(it) }
+                toast("Sent \"${list[i].name}\" to the Pico. Tap Save to Pico Flash to keep it.")
+            }
+            .setNeutralButton("Delete…") { _, _ ->
+                AlertDialog.Builder(this).setTitle("Delete which profile?")
+                    .setItems(list.map { it.name }.toTypedArray()) { _, i -> Profile.save(this, list.filterIndexed { n, _ -> n != i }) }
+                    .setNegativeButton("Cancel", null).show()
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    // ================================================================ Diagnostics & Firmware
+
+    private fun buildDiagnostics(box: LinearLayout) {
+        card(box, "Live input monitor", null).also { c ->
+            monitorNote = TextView(this).apply { textSize = 13f; setTextColor(getColor(R.color.text_dim)) }
+            c.addView(monitorNote, lp(top = 4))
+            listOf(listOf("B1" to "STOP 1", "B2" to "STOP 2", "B3" to "STOP 3", "BS" to "Spin"),
+                listOf("BET" to "BET", "MAXBET" to "MAX BET", "CASH" to "CASH OUT", "RST" to "RESET")).forEach { group ->
+                val line = LinearLayout(this)
+                group.forEachIndexed { i, (id, name) ->
+                    val p = TextView(this).apply { text = name; gravity = Gravity.CENTER; textSize = 13f }
+                    pills[id] = p
+                    line.addView(p, LinearLayout.LayoutParams(0, dp(40), 1f).apply { if (i > 0) marginStart = dp(6) })
+                }
+                c.addView(line, lp(top = 10))
+            }
+            pills.keys.forEach { setPill(it, false) }
+        }
+
+        card(box, "LED strip test", "Runs 60 s at the brightness cap. Pick a light preset (or Resume show) to end it.").also { c ->
+            grid(c, listOf("Red" to "LED:TEST:RED", "Green" to "LED:TEST:GREEN", "Blue" to "LED:TEST:BLUE",
+                "Walking pixel" to "LED:TEST:WALK", "Blackout" to "LED:TEST:OFF"), cols = 3)
+            c.addView(plainButton("Resume show") { send("LED:PRESET:${state?.preset ?: "auto"}") }.also { controls += it },
+                LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(8) })
+        }
+
+        card(box, "Firmware", null).also { c ->
+            fwLabel = TextView(this).apply { textSize = 14f; setTextColor(getColor(R.color.text)) }
+            c.addView(fwLabel, lp(top = 4))
+            c.addView(styledButton("Reboot to BOOTSEL & Open Pico Flasher", R.drawable.bg_button_primary, 14f) { rebootToFlasher() },
+                LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(12) })
+            c.addView(plainButton("Install controller on the Pico") { confirmInstall() }.also { controls += it },
+                LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(8) })
+            c.addView(plainButton("Restart the program") { restartProgram() }.also { controls += it },
+                LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(8) })
+        }
+
+        card(box, null, null).also { c ->
+            val head = plainButton("▸ Serial console (TX / RX)", 13f) {}
+            head.gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            head.setPadding(dp(14), 0, dp(14), 0)
+            c.addView(head, LinearLayout.LayoutParams(-1, dp(44)))
+            consoleBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+            console = TextView(this).apply {
+                textSize = 11f; typeface = Typeface.MONOSPACE; setTextColor(getColor(R.color.text_dim)); setTextIsSelectable(true)
+            }
+            consoleBox.addView(console, lp(top = 8))
+            val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            val input = EditText(this).apply {
+                hint = "GET:STATE"; isSingleLine = true; textSize = 13f; typeface = Typeface.MONOSPACE
+                setTextColor(getColor(R.color.text)); setHintTextColor(getColor(R.color.text_dim)); setBackgroundResource(R.drawable.bg_field)
+                setPadding(dp(10), 0, dp(10), 0)
+            }
+            line.addView(input, LinearLayout.LayoutParams(0, dp(42), 1f))
+            line.addView(plainButton("Send", 13f) {
+                input.text.toString().trim().takeIf { it.isNotEmpty() }?.let { send(it); input.setText("") }
+            }, LinearLayout.LayoutParams(dp(76), dp(42)).apply { marginStart = dp(8) })
+            consoleBox.addView(line, lp(top = 8))
+            c.addView(consoleBox)
+            head.setOnClickListener {
+                val open = consoleBox.visibility != View.VISIBLE
+                consoleBox.visibility = if (open) View.VISIBLE else View.GONE
+                head.text = (if (open) "▾" else "▸") + " Serial console (TX / RX)"
+            }
+        }
+        showFirmware()
+    }
+
+    private fun setPill(id: String, down: Boolean) {
+        pills[id]?.apply {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(20).toFloat()
+                setColor(getColor(if (down) R.color.ok else R.color.card))
+                setStroke(dp(1), getColor(if (down) R.color.ok else R.color.card_stroke))
+            }
+            setTextColor(getColor(if (down) R.color.bg else R.color.text_dim))
+        }
+    }
+
+    private fun showFirmware() {
+        fwLabel.text = when {
+            fw != null -> "Slot firmware v$fw ✓ (this app carries v$BUNDLED_FW)"
+            legacyVersion > 0 -> "Older slot program v$legacyVersion. Tap Install controller to update to v$BUNDLED_FW."
+            link == null -> "Not connected"
+            else -> "Checking…"
+        }
+        fwLabel.setTextColor(getColor(if (fw == null && legacyVersion > 0) R.color.warn else R.color.text))
+    }
+
+    /** SYS:BOOTSEL, wait 500 ms, then hand over to Pico Flasher. */
+    private fun rebootToFlasher() {
+        if (link != null) {
+            if (fw == null) return toast("The Pico needs slot firmware 2.x for this. Tap Install controller first.")
+            send("SYS:BOOTSEL")
+            ui.postDelayed({ openFlasher() }, 500)
+        } else openFlasher()
+    }
+
+    private fun openFlasher() {
+        val handoff = Intent(FLASHER_ACTION).setPackage(FLASHER_PACKAGE).putExtra("source", packageName)
+        val intent = if (handoff.resolveActivity(packageManager) != null) handoff else packageManager.getLaunchIntentForPackage(FLASHER_PACKAGE)
+        if (intent == null) {
+            toast("Pico Flasher isn't installed. Get it from github.com/joeywbarker/picoflasher/releases", long = true)
+            return
+        }
+        runCatching { startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .onFailure { toast("Couldn't open Pico Flasher: ${it.message}") }
+    }
+
+    // ================================================================ custom light patterns
 
     private fun editPattern(start: Preset?) {
         PatternEditor(this, start,
@@ -342,6 +628,7 @@ class MainActivity : Activity() {
 
     private fun showPresets() {
         presetBox.removeAllViews()
+        buildChips()
         if (presets.isEmpty()) {
             presetBox.addView(TextView(this).apply {
                 text = "No custom patterns yet. Make one, try it on the strip, then pick when the game uses it."
@@ -358,17 +645,12 @@ class MainActivity : Activity() {
                 textSize = 13f; setTextColor(getColor(R.color.text)); setPadding(dp(10), 0, dp(6), 0)
                 setOnClickListener { editPattern(pr) }
             }, LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(ghost("Play", "show ${pr.name}"), LinearLayout.LayoutParams(dp(58), dp(38)))
-            row.addView(Button(this).apply {
-                text = "Use for…"; isAllCaps = false; textSize = 12f; setTextColor(getColor(R.color.text))
-                setBackgroundResource(R.drawable.bg_button_ghost); stateListAnimator = null; minHeight = 0; minimumHeight = 0
-                setOnClickListener { useFor(pr) }
-                setOnLongClickListener { deletePattern(pr); true }
-            }, LinearLayout.LayoutParams(dp(78), dp(38)).apply { marginStart = dp(6) })
+            row.addView(plainButton("Use for…", 12f) { useFor(pr) }.apply { setOnLongClickListener { deletePattern(pr); true } },
+                LinearLayout.LayoutParams(dp(84), dp(38)))
             presetBox.addView(row, LinearLayout.LayoutParams(-1, -2).apply { if (n > 0) topMargin = dp(8) })
         }
         presetBox.addView(TextView(this).apply {
-            text = "Tap a name to edit it. Long-press \"Use for…\" to delete."
+            text = "Tap a name to edit it, the ★ chip above to play it. Long-press \"Use for…\" to delete."
             textSize = 11f; setTextColor(getColor(R.color.text_dim)); setPadding(0, dp(6), 0, 0)
         })
     }
@@ -392,189 +674,86 @@ class MainActivity : Activity() {
     }
 
     private fun deletePattern(pr: Preset) {
-        AlertDialog.Builder(this).setTitle("Delete ${pr.name}?")
-            .setMessage("Removes it from the phone and the Pico. The game goes back to its built-in show for those moments.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Delete") { _, _ ->
-                presets.removeAll { it.name == pr.name }
-                Preset.save(this, presets)
-                uses.values.removeAll { it == pr.name }
-                showPresets()
-                send("preset del ${pr.name}")
-            }.show()
-    }
-
-    // ---- pin map ----
-
-    private fun pinMapDialog() {
-        if (pins.isEmpty()) {
-            send("pins", quiet = true)
-            return log(if (programVersion in 1 until 4) "The pin map needs slot program v4. Tap \"Install controller on the Pico\" first."
-                       else "Asking the Pico for its pin map… tap again in a second.")
-        }
-        val names = mapOf("led" to "LED strip data", "servo1" to "Reel 1 servo", "servo2" to "Reel 2 servo",
-            "servo3" to "Reel 3 servo", "bet" to "BET (was START)", "stop1" to "STOP 1", "stop2" to "STOP 2",
-            "stop3" to "STOP 3", "cashout" to "CASH OUT (was PAYOUT)", "motor" to "Hopper motor output",
-            "lever" to "Spin LEVER", "maxbet" to "MAX BET", "reset" to "RESET / door key")
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
-        val fields = pins.keys.associateWith { key ->
-            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-            row.addView(TextView(this).apply {
-                text = names[key] ?: key; textSize = 14f; setTextColor(getColor(R.color.text))
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            val f = EditText(this).apply {
-                setText(pins[key]); hint = "none"; isSingleLine = true; gravity = Gravity.CENTER
-                setTextColor(getColor(R.color.text)); setHintTextColor(getColor(R.color.text_dim))
-                setBackgroundResource(R.drawable.bg_field)
-            }
-            row.addView(TextView(this).apply { text = "GP"; setTextColor(getColor(R.color.text_dim)); setPadding(0, 0, dp(6), 0) })
-            row.addView(f, LinearLayout.LayoutParams(dp(72), dp(40)))
-            col.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-            f
-        }
-        col.addView(TextView(this).apply {
-            text = "Buttons go from the pin to G. Leave a box empty for \"not wired\". Save restarts the program on the Pico."
-            textSize = 12f; setTextColor(getColor(R.color.text_dim)); setPadding(0, dp(12), 0, 0)
-        })
-        AlertDialog.Builder(this).setTitle("Pin map")
-            .setView(android.widget.ScrollView(this).apply { addView(col) })
-            .setNegativeButton("Cancel", null)
-            .setNeutralButton("Defaults") { _, _ -> savePins("pinmap default") }
-            .setPositiveButton("Save") { _, _ ->
-                savePins("pinmap " + fields.entries.joinToString(" ") { (k, f) ->
-                    "$k=${f.text.toString().trim().removePrefix("GP").removePrefix("gp").ifEmpty { "none" }}"
-                })
-            }.show()
-    }
-
-    private fun savePins(cmd: String) {
-        send(cmd)
-        pins.clear()
-        programVersion = 0
-        checkProgram(3000)          // the Pico restarts after saving
-    }
-
-    private fun grid(parent: LinearLayout, items: List<Pair<String, String>>) {
-        items.chunked(3).forEachIndexed { row, chunk ->
-            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            chunk.forEachIndexed { i, (label, cmd) ->
-                line.addView(ghost(label, cmd), LinearLayout.LayoutParams(0, dp(44), 1f).apply { if (i > 0) marginStart = dp(8) })
-            }
-            parent.addView(line, LinearLayout.LayoutParams(-1, -2).apply { if (row > 0) topMargin = dp(8) })
+        confirm("Delete ${pr.name}?", "Removes it from the phone and the Pico. The game goes back to its built-in show for those moments.", "Delete") {
+            presets.removeAll { it.name == pr.name }
+            Preset.save(this, presets)
+            uses.values.removeAll { it == pr.name }
+            showPresets()
+            send("preset del ${pr.name}")
         }
     }
 
-    private fun slider(bar: SeekBar, start: Int, label: (Int) -> String, labelView: TextView, command: (Int) -> String) {
-        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
-        val key = "slider_${bar.id}"
-        bar.progress = prefs.getInt(key, start)
-        labelView.text = label(bar.progress)
-        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) { labelView.text = label(p) }
-            override fun onStartTrackingTouch(s: SeekBar) {}
-            override fun onStopTrackingTouch(s: SeekBar) {
-                prefs.edit().putInt(key, s.progress).apply()
-                send(command(s.progress))
-            }
-        })
-        controls += bar
-    }
+    // ================================================================ what the Pico says
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-
-    private fun setConnected(on: Boolean, name: String? = null) {
-        controls.forEach { it.isEnabled = on; it.alpha = if (on) 1f else 0.45f }
-        connectButton.text = if (on) "Disconnect" else "Connect"
-        if (!on) { controller.text = ""; showReels(null); gameMode.text = ""; ui.removeCallbacks(heartbeat) }
-        status.text = if (on) "Connected${name?.let { " · $it" } ?: ""}" else "Not connected"
-        dot.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(getColor(if (on) R.color.ok else R.color.idle))
-        }
-    }
-
-    private fun log(text: String) {
-        consoleLines.addLast(text)
-        while (consoleLines.size > 60) consoleLines.removeFirst()
-        console.text = consoleLines.joinToString("\n")
-    }
-
-    /** Output from the Pico arrives in pieces; show it line by line. */
     private fun onPicoText(text: String) = runOnUiThread {
         val all = partial + text.replace("\r", "")
         val lines = all.split("\n")
         partial = lines.last()
         lines.dropLast(1).filter { it.isNotBlank() && it != ">>> " }.forEach { onLine(it.trim()) }
         // The REPL prompt has no newline after it, so it sits in [partial].
-        if (partial.endsWith(">>> ") || partial == ">>>") { atPrompt = true; programVersion = 0 }
+        if (partial.endsWith(">>> ") || partial == ">>>") { atPrompt = true; fw = null }
     }
 
     private fun onLine(line: String) {
         when {
+            line.startsWith("STATE:") -> { PicoState.parse(line)?.let { showState(it) }; return }
+            line.startsWith("PONG:") -> {
+                val first = fw == null
+                fw = line.substringAfter("FW=").trim()
+                atPrompt = false
+                showFirmware()
+                setConnected(true)
+                if (first) {
+                    log("< $line")
+                    log("Slot firmware v$fw is running. Reading its settings…")
+                    send("GET:STATE", quiet = true)
+                    send("speed ${speedBar.progress + 1}", quiet = true)
+                    send("preset list", quiet = true)
+                    ui.removeCallbacks(poll)
+                    ui.postDelayed(poll, POLL_MS)
+                }
+                return
+            }
+            line.startsWith("EVT:BTN:") -> {
+                val p = line.split(":")
+                p.getOrNull(2)?.let { setPill(it, p.getOrNull(3) == "1") }
+                return
+            }
+            line.startsWith("EVT:MODE:") -> { log("< $line"); send("GET:STATE", quiet = true); return }
+            line.startsWith("OK:") -> {
+                log("< $line")
+                when {
+                    line == "OK:SAVED" -> toast("Saved to the Pico's flash.")
+                    line == "OK:RESET" -> { toast("Factory defaults restored and saved."); pinDraftEdited = false }
+                    line == "OK:PINS" -> toast("Pins switched over on the Pico. Save to Pico Flash to keep them.")
+                }
+                ui.removeCallbacks(refresh)
+                ui.postDelayed(refresh, 150)
+                return
+            }
+            line.startsWith("ERR:") -> {
+                log("< $line")
+                toast(explain(line.removePrefix("ERR:")), long = true)
+                if (line.startsWith("ERR:PWM") || line.contains("_PIN")) pinDraftEdited = true
+                return
+            }
             line.startsWith("REELS ") -> {
-                // "REELS 1 0 1 SPEED 60": quiet, it drives the reel indicators instead of the console
                 val p = line.split(" ")
                 showReels(p.drop(1).take(3).map { it == "1" })
                 p.indexOf("SPEED").takeIf { it > 0 }?.let { p.getOrNull(it + 1)?.toIntOrNull() }?.let { pct ->
-                    if (!dragging) { speedBar.progress = pct - 1; speedLabel.text = "Spin speed · $pct%" }
-                }
-                return
-            }
-            line.startsWith("LEDS ") -> {
-                line.removePrefix("LEDS ").trim().toIntOrNull()?.let { if (!ledCount.hasFocus()) ledCount.setText(it.toString()) }
-                log("LED count set to ${line.removePrefix("LEDS ").trim()}. The Pico will remember it.")
-                return
-            }
-            line.startsWith("HELLO picoslot") -> {
-                val first = programVersion == 0
-                val words = line.split(" ")
-                programVersion = words.getOrNull(2)?.toIntOrNull() ?: 1
-                words.getOrNull(4)?.toIntOrNull()?.let { if (!ledCount.hasFocus()) ledCount.setText(it.toString()) }
-                atPrompt = false; oldProgram = false
-                controller.text = "slot program v$programVersion ✓"
-                controller.setTextColor(getColor(R.color.ok))
-                if (first && programVersion < BUNDLED_VERSION) {
-                    controller.text = "update ready · tap Install"
-                    controller.setTextColor(getColor(R.color.warn))
-                    log("The Pico has slot program v$programVersion. This app carries v$BUNDLED_VERSION (adds the stand-alone pachislo game, pin map and custom light patterns). " +
-                        "Tap \"Install controller on the Pico\" to update.")
-                }
-                if (first) {
-                    log("The slot program is running. Ready to spin.")
-                    // Make the Pico match the sliders (it starts at full speed after every power-up).
-                    send("speed ${speedBar.progress + 1}", quiet = true)
-                    val bright = getSharedPreferences("settings", MODE_PRIVATE).getInt("slider_${R.id.brightness}", 10) + 5
-                    send("brightness %.2f".format(java.util.Locale.US, bright / 100f), quiet = true)
-                    send("status", quiet = true)
-                    if (programVersion >= 4) {
-                        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
-                        send("mode ${prefs.getString("mode", "auto")}", quiet = true)
-                        send("odds ${prefs.getInt("odds", 3)}", quiet = true)
-                        send("pins", quiet = true)
-                        send("preset list", quiet = true)
-                        ui.removeCallbacks(heartbeat)
-                        ui.post(heartbeat)
-                    }
+                    if (speedBar !in dragging) { speedBar.progress = pct - 1; speedLabel.text = "Spin speed · $pct%" }
                 }
                 return
             }
             line.startsWith("GAME ") -> { showGame(line.split(" ")); return }
-            line.startsWith("MODE ") -> {
-                gameMode.text = if (line.endsWith("pachislo")) "playing pachislo" else "app has the buttons"
-                log(if (line.endsWith("pachislo")) "Cabinet buttons now play the pachislo game." else "Cabinet buttons now follow the app.")
-                return
-            }
-            line.startsWith("PINS ") -> {
-                pins = linkedMapOf<String, String>().apply {
-                    line.removePrefix("PINS ").split(" ").forEach { kv ->
-                        val (k, v) = kv.split("=", limit = 2).let { it[0] to it.getOrElse(1) { "" } }
-                        put(k, if (v == "none") "" else v)
-                    }
-                }
+            line.startsWith("HELLO picoslot") -> {
+                legacyVersion = line.split(" ").getOrNull(2)?.toIntOrNull() ?: 1
+                atPrompt = false
+                showFirmware()
+                if (legacyVersion < 5) log("This Pico runs the older slot program v$legacyVersion. Tap Install controller (Diagnostics tab) to update.")
                 return
             }
             line.startsWith("PRESETS") -> {
-                // Patterns saved on the Pico that this phone doesn't know yet get added to the list.
                 line.removePrefix("PRESETS").trim().split(" ").filter { it.isNotBlank() }.mapNotNull { Preset.fromPico(it) }
                     .filter { p -> presets.none { it.name == p.name } }
                     .takeIf { it.isNotEmpty() }?.let { presets.addAll(it); Preset.save(this, presets) }
@@ -589,84 +768,73 @@ class MainActivity : Activity() {
                 showPresets()
                 return
             }
-            line.startsWith("ok ") -> { waitingFor.remove(line.removePrefix("ok ").trim()); return }
-            line.startsWith("Slot reels ready") || line.startsWith("unknown event:") ||
-                line.startsWith("Slot machine ready (") -> oldProgram = true
-            line.startsWith(">>>") || line.contains("NameError") -> { atPrompt = true; programVersion = 0 }
+            line.startsWith("ok ") || line.startsWith("MODE ") || line.startsWith("state:") || line.startsWith("event:") -> return
+            line.startsWith(">>>") || line.contains("NameError") -> { atPrompt = true; fw = null }
         }
-        log(line)
+        log("< $line")
     }
 
-    private fun setLeds() {
-        val n = ledCount.text.toString().trim().toIntOrNull()
-        if (n == null || n < 1 || n > 1000) return log("Type how many LEDs the strip has (1-1000).")
-        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(ledCount.windowToken, 0)
-        ledCount.clearFocus()
-        if (programVersion in 1 until 3) log("This needs the newer slot program. Tap \"Install controller on the Pico\" first.")
-        send("leds $n")
+    private val refresh = Runnable { if (fw != null) send("GET:STATE", quiet = true) }
+
+    /** Fills every control from what the Pico reports; a control the user is dragging is left alone. */
+    private fun showState(s: PicoState) {
+        val firstState = state == null
+        state = s
+        setConnected(true)
+        unsaved.visibility = if (s.dirty) View.VISIBLE else View.GONE
+        modeButtons.forEach { (m, b) -> b.setBackgroundResource(if (m == s.mode) R.drawable.bg_button_primary else R.drawable.bg_button_ghost) }
+        monitorNote.text = if (s.mode == "DIAG") "Press a cabinet button: its pill lights while it is held."
+            else "Switch to Diagnostic Mode (Bench & Play tab) to see button presses here."
+        if (s.mode != "DIAG") pills.keys.forEach { setPill(it, false) }
+        markChip(s.preset)
+        if (briBar !in dragging) { briBar.progress = s.brightness; briLabel.text = "Master brightness · ${s.brightness} / 255 (${s.brightness * 100 / 255}%)" }
+        if (!ledCount.hasFocus()) ledCount.setText(s.leds.toString())
+        for (r in 0 until 3) showTrim(r, s.trims[r])
+        if (!pinDraftEdited) loadPins(s.pins) else refreshPins()
+        if (firstState) log("Settings loaded from the Pico: ${s.leds} LEDs, brightness ${s.brightness}, show \"${s.preset}\", ${s.mode.lowercase()} mode.")
     }
 
-    // ---- checking that the slot program answers ----
-
-    /** Asks the Pico "ping" and, if nothing sensible comes back, works out why and says so. */
-    private fun checkProgram(delayMs: Long = 400) {
-        val id = ++checkId
-        ui.postDelayed({
-            if (id != checkId || link == null || programVersion > 0) return@postDelayed
-            controller.text = "checking…"
-            controller.setTextColor(getColor(R.color.text_dim))
-            send("ping", quiet = true)
-            ui.postDelayed({ if (id == checkId && link != null) afterPing() }, 1800)
-        }, delayMs)
+    /** "GAME <state> <credits> <bet> <games> <bonus left> <odds> <mode>" */
+    private fun showGame(p: List<String>) {
+        val bonus = p.getOrNull(5)?.toIntOrNull() ?: 0
+        meter.text = "CREDIT %2s   BET %s   GAMES %s%s".format(p.getOrNull(2) ?: "--", p.getOrNull(3) ?: "-",
+            p.getOrNull(4) ?: "--", if (bonus > 0) "   ★ BONUS $bonus" else "")
     }
 
-    private fun afterPing() {
-        if (programVersion > 0) return
-        when {
-            atPrompt && !triedRestart -> {
-                triedRestart = true
-                log("The Pico is sitting at the MicroPython >>> prompt, so the slot program isn't running. Starting it…")
-                softReset()
-            }
-            oldProgram -> {
-                problem("old program · tap Install")
-                log("This Pico runs an older slot program that doesn't understand the app's buttons. " +
-                    "Tap \"Install controller on the Pico\" below to update it.")
-            }
-            atPrompt -> {
-                problem("program not running")
-                log("The slot program still isn't running (no main.py?). Tap \"Install controller on the Pico\".")
-            }
-            else -> {
-                problem("no answer")
-                log("No answer from the slot program. Tap \"Restart the program\", or \"Install controller\" if that doesn't help.")
-            }
+    private fun explain(reason: String): String = when {
+        reason == "REEL_BUSY" || reason == "REELS_BUSY" -> "Stop the reels first."
+        reason.startsWith("DUPLICATE_PIN") -> "${reason.substringAfter(":")} is already used by another pin."
+        reason.startsWith("RESERVED_PIN") -> "${reason.substringAfter(":")} is reserved on the Pico (GP23-GP25)."
+        reason.startsWith("PWM_SLICE_SHARED") -> "Servos ${reason.substringAfter(":").replace(",", " and ")} share a PWM slice. Put each servo on a different pair (GP0, GP2, GP4...)."
+        reason.startsWith("MISSING_PIN") -> "${reason.substringAfter(":")} needs a pin."
+        reason == "BAD_TRIM" -> "That trim isn't valid (needs Min ≤ Stop ≤ Max, 400-2600 µs)."
+        reason == "UNKNOWN_PRESET" -> "The Pico doesn't know that light preset."
+        reason == "UNKNOWN_CMD" -> "The Pico didn't understand that. Is its slot firmware up to date?"
+        else -> "The Pico said: $reason"
+    }
+
+    // ================================================================ connection
+
+    private fun setConnected(on: Boolean) {
+        val ready = on && fw != null
+        controls.forEach { it.isEnabled = ready; it.alpha = if (ready) 1f else 0.45f }
+        status.text = when {
+            !on || link == null -> "Disconnected — Tap to Connect"
+            fw == null -> "Connected · checking the slot program…"
+            else -> "Connected (FW v$fw • ${uptime(state?.uptimeSec)})"
         }
-    }
-
-    private fun problem(text: String) {
-        controller.text = text
-        controller.setTextColor(getColor(R.color.warn))
-    }
-
-    /** Ctrl-C stops whatever runs, Ctrl-D soft-resets MicroPython, which starts main.py again. */
-    private fun softReset() {
-        val l = link ?: return
-        programVersion = 0
-        worker.execute {
-            runCatching { l.sendRaw(3); Thread.sleep(300); l.sendRaw(3); Thread.sleep(200); l.sendRaw(4) }
-                .onFailure { runOnUiThread { log("Restart failed: ${it.message}") } }
+        dot.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(getColor(when { ready -> R.color.ok; on -> R.color.warn; else -> R.color.idle }))
         }
-        checkProgram(2500)
+        if (!on) unsaved.visibility = View.GONE
     }
 
-    private fun restartProgram() {
-        log("Restarting the program on the Pico…")
-        triedRestart = true
-        softReset()
+    private fun uptime(sec: Long?): String {
+        if (sec == null) return "up —"
+        val h = sec / 3600; val m = (sec % 3600) / 60
+        return if (h > 0) "up ${h}h %02dm".format(m) else "up ${m}m %02ds".format(sec % 60)
     }
-
-    // ---- USB ----
 
     private fun findPico(): UsbDevice? = usb.deviceList.values.firstOrNull { SlotLink.isSerial(it) }
 
@@ -674,7 +842,7 @@ class MainActivity : Activity() {
         if (link != null) return
         val device = findPico() ?: run {
             val boot = usb.deviceList.values.any { it.vendorId == 0x2E8A && it.productId in setOf(0x0003, 0x000F) }
-            log(if (boot) "The Pico is in BOOTSEL mode. Install MicroPython with Pico Flasher, then replug."
+            log(if (boot) "The Pico is in BOOTSEL mode. Flash it with Pico Flasher, then replug."
                 else "No Pico found. Check the cable and OTG adapter.")
             return
         }
@@ -691,10 +859,11 @@ class MainActivity : Activity() {
                 val l = SlotLink.open(usb, device, ::onPicoText) { runOnUiThread { disconnect("Lost the Pico.") } }
                 link = l
                 runOnUiThread {
-                    setConnected(true, device.productName)
-                    programVersion = 0; atPrompt = false; oldProgram = false; triedRestart = false
-                    log("Connected. Checking the slot program…")
-                    checkProgram()
+                    fw = null; legacyVersion = 0; state = null; atPrompt = false; triedRestart = false; partial = ""
+                    setConnected(true)
+                    showFirmware()
+                    log("Connected. Asking the Pico for its firmware and settings…")
+                    ping(300)
                 }
             } catch (e: Exception) {
                 runOnUiThread { log("Couldn't connect: ${e.message}") }
@@ -702,48 +871,81 @@ class MainActivity : Activity() {
         }
     }
 
+    /** PING, then work out why if no PONG comes back. */
+    private fun ping(delayMs: Long) {
+        val id = ++pingId
+        ui.postDelayed({
+            if (id != pingId || link == null || fw != null) return@postDelayed
+            send("PING", quiet = true)
+            ui.postDelayed({ if (id == pingId && link != null && fw == null) noPong() }, 1500)
+        }, delayMs)
+    }
+
+    private fun noPong() {
+        when {
+            legacyVersion > 0 -> log("The Pico runs the older slot program v$legacyVersion, which doesn't know this app's commands. " +
+                "Tap Install controller on the Diagnostics tab.")
+            atPrompt && !triedRestart -> {
+                triedRestart = true
+                log("The Pico is at the MicroPython >>> prompt, so the slot program isn't running. Starting it…")
+                softReset()
+            }
+            atPrompt -> log("The slot program still isn't running (no main.py?). Tap Install controller on the Diagnostics tab.")
+            else -> { send("ping", quiet = true); log("No answer to PING yet. Tap Restart the program, or Install controller if that doesn't help.") }
+        }
+        showFirmware()
+        // Install / restart have to stay usable without the new firmware.
+        controls.filterIsInstance<Button>().filter { it.text.startsWith("Install") || it.text.startsWith("Restart") }
+            .forEach { it.isEnabled = true; it.alpha = 1f }
+    }
+
     private fun disconnect(reason: String) {
         val l = link ?: return
         link = null
+        fw = null; state = null
+        ui.removeCallbacks(poll)
         worker.execute { l.close() }
         setConnected(false)
+        showReels(null)
+        showFirmware()
         log(reason)
     }
 
     private fun send(command: String, quiet: Boolean = false) {
-        val l = link ?: return log("Not connected. Tap Connect.")
-        if (!quiet) {
-            log("> $command")
-            // Every command is answered with "ok <command>". Say so if it isn't, instead of failing silently.
-            val sentAt = SystemClock.uptimeMillis()
-            waitingFor[command] = sentAt
-            ui.postDelayed({
-                if (waitingFor[command] == sentAt && link != null) {
-                    waitingFor.remove(command)
-                    log("⚠ The Pico didn't answer \"$command\".")
-                    if (programVersion > 0) { programVersion = 0; checkProgram(0) }
-                }
-            }, 1500)
-        }
+        val l = link ?: return toast("Not connected. Tap the status bar to connect.")
+        if (!quiet) log("> $command")
         worker.execute {
             try { l.send(command) } catch (e: Exception) { runOnUiThread { log("Send failed: ${e.message}") } }
         }
     }
 
+    /** Ctrl-C stops whatever runs, Ctrl-D soft-resets MicroPython, which starts main.py again. */
+    private fun softReset() {
+        val l = link ?: return
+        fw = null
+        worker.execute {
+            runCatching { l.sendRaw(3); Thread.sleep(300); l.sendRaw(3); Thread.sleep(200); l.sendRaw(4) }
+                .onFailure { runOnUiThread { log("Restart failed: ${it.message}") } }
+        }
+        ping(2500)
+    }
+
+    private fun restartProgram() {
+        log("Restarting the program on the Pico…")
+        triedRestart = true
+        softReset()
+    }
+
     private fun confirmInstall() {
-        AlertDialog.Builder(this)
-            .setTitle("Install the slot controller?")
-            .setMessage("This replaces main.py on the Pico with the one-Pico slot program (3 reels + light show). " +
-                "LED data goes on GP15. Your settings in the old main.py are not kept.")
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Install") { _, _ -> install() }
-            .show()
+        confirm("Install the slot controller v$BUNDLED_FW?",
+            "This replaces main.py on the Pico with the one-Pico slot program this app carries. Saved settings in config.json " +
+                "are kept. Default servo pins are GP0 / GP2 / GP4.", "Install") { install() }
     }
 
     private fun install() {
-        val l = link ?: return
+        val l = link ?: return toast("Not connected.")
         val code = assets.open("main.py").use { String(it.readBytes()) }
-        controls.forEach { it.isEnabled = false }
+        ui.removeCallbacks(poll)
         log("Installing controller (${code.length / 1024} KB)…")
         worker.execute {
             val msg = try {
@@ -752,17 +954,105 @@ class MainActivity : Activity() {
                     val pct = (p * 100).toInt() / 10 * 10
                     if (pct != last) { last = pct; runOnUiThread { status.text = "Installing… $pct%" } }
                 }
-                "Installed. The Pico restarted with the slot program."
+                "Installed. The Pico restarted with slot firmware v$BUNDLED_FW."
             } catch (e: Exception) {
                 "Install failed: ${e.message}"
             }
             runOnUiThread {
                 log(msg)
-                setConnected(link != null, null)
-                programVersion = 0; atPrompt = false; oldProgram = false; triedRestart = false
-                checkProgram(2000)
+                fw = null; legacyVersion = 0; state = null; atPrompt = false; triedRestart = false
+                setConnected(link != null)
+                ping(2000)
             }
         }
+    }
+
+    // ================================================================ small UI helpers
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun lp(top: Int = 0) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) }
+
+    private fun label(text: String) = TextView(this).apply { this.text = text; textSize = 13f; setTextColor(getColor(R.color.text_dim)) }
+
+    private fun card(parent: LinearLayout, title: String?, body: String?): LinearLayout {
+        val c = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_card)
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+        title?.let {
+            c.addView(TextView(this).apply {
+                text = it; textSize = 16f; setTextColor(getColor(R.color.text))
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            })
+        }
+        body?.let { c.addView(label(it).apply { setLineSpacing(dp(2).toFloat(), 1f) }, lp(top = 4)) }
+        parent.addView(c, lp(top = 14))
+        return c
+    }
+
+    private fun plainButton(text: String, size: Float = 14f, click: () -> Unit) =
+        styledButton(text, R.drawable.bg_button_ghost, size, click)
+
+    private fun styledButton(text: String, bg: Int, size: Float, click: () -> Unit) = Button(this).apply {
+        this.text = text
+        isAllCaps = false
+        textSize = size
+        setTextColor(getColor(R.color.text))
+        setBackgroundResource(bg)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        stateListAnimator = null
+        minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
+        setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            click()
+        }
+    }
+
+    /** Buttons that send one command each, [cols] per row. */
+    private fun grid(parent: LinearLayout, items: List<Pair<String, String>>, cols: Int) {
+        items.chunked(cols).forEach { chunk ->
+            val line = LinearLayout(this)
+            chunk.forEachIndexed { i, (label, cmd) ->
+                val b = plainButton(label, 13f) { send(cmd) }
+                controls += b
+                line.addView(b, LinearLayout.LayoutParams(0, dp(44), 1f).apply { if (i > 0) marginStart = dp(6) })
+            }
+            repeat(cols - chunk.size) { line.addView(View(this), LinearLayout.LayoutParams(0, 0, 1f).apply { marginStart = dp(6) }) }
+            parent.addView(line, lp(top = 8))
+        }
+    }
+
+    /** [send] gets (value, final): a few times a second while dragging, then once with final = true on release. */
+    private fun seek(bar: SeekBar, label: (Int) -> String, labelView: TextView, send: (Int, Boolean) -> Unit) {
+        labelView.text = label(bar.progress)
+        controls += bar
+        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
+                labelView.text = label(p)
+                val now = SystemClock.uptimeMillis()
+                if (fromUser && bar !in trimBars.flatten() && now - lastDragSend > 150) { lastDragSend = now; send(p, false) }
+            }
+            override fun onStartTrackingTouch(s: SeekBar) { dragging += s }
+            override fun onStopTrackingTouch(s: SeekBar) { dragging -= s; send(s.progress, true) }
+        })
+    }
+
+    private fun confirm(title: String, message: String, yes: String, action: () -> Unit) {
+        AlertDialog.Builder(this).setTitle(title).setMessage(message)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton(yes) { _, _ -> action() }
+            .show()
+    }
+
+    private fun toast(text: String, long: Boolean = false) =
+        Toast.makeText(this, text, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+
+    private fun log(text: String) {
+        consoleLines.addLast(text)
+        while (consoleLines.size > 120) consoleLines.removeFirst()
+        if (::console.isInitialized) console.text = consoleLines.joinToString("\n")
     }
 
     private fun Intent.device(): UsbDevice? =
@@ -771,7 +1061,12 @@ class MainActivity : Activity() {
 
     companion object {
         private const val ACTION_PERMISSION = "com.picoslot.app.USB_PERMISSION"
-        /** VERSION in the combined/main.py this app ships. */
-        private const val BUNDLED_VERSION = 4
+        private const val POLL_MS = 3000L
+        private const val TRIM_MIN = 400
+        private const val TRIM_MAX = 2600
+        /** FW_VERSION in the combined/main.py this app ships. */
+        private const val BUNDLED_FW = "2.0.0"
+        private const val FLASHER_PACKAGE = "com.picoflasher.app"
+        private const val FLASHER_ACTION = "com.picoflasher.action.FLASH"
     }
 }
