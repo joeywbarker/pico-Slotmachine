@@ -287,6 +287,7 @@ class Show:
         else:
             target = {"coin": S_COIN, "credit": S_COIN, "spin": S_SPIN,
                       "win": S_WIN, "bigwin": S_BIGWIN, "jackpot": S_JACKPOT,
+                      "payout": S_JACKPOT,  # just-for-fun payout from the reels Pico
                       "idle": S_IDLE}.get(name)
             if target is None:
                 print("unknown event:", name)

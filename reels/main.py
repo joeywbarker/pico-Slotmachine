@@ -7,8 +7,16 @@
 # Run servo_test.py first to find out which kind of MG90S you have.
 
 from machine import Pin, PWM
+import sys
 import time
 import random
+
+try:
+    import select
+    _poll = select.poll()
+    _poll.register(sys.stdin, select.POLLIN)
+except Exception:
+    _poll = None
 
 # ---------------------------------------------------------------------------
 # SETTINGS  (this is the only part you should need to change)
@@ -41,6 +49,20 @@ SLOWDOWN_MS = 400
 SYMBOL_ANGLES = (0, 30, 60, 90, 120, 150)
 STEP_MS = 90                    # time on each symbol while spinning (smaller = faster)
 MIN_US, MAX_US = 500, 2500      # pulse for 0 and 180 degrees (MG90S typical)
+
+# --- just-for-fun payout -------------------------------------------------
+# A novelty celebration only: no money, credits or odds. It fires when the
+# PAYOUT button is pressed, or (positional mode) when all three reels stop on
+# the same symbol. It wiggles the reels, can tell the lights Pico to play its
+# jackpot show, and can switch on a small motor (candy / token dispenser).
+PAYOUT_ENABLED = True
+PAYOUT_BUTTON_PIN = 10          # GP10 -> button to G. None = no button.
+PAYOUT_ON_LINE_UP = True        # pay out when all reels land on the same symbol (positional mode only)
+PAYOUT_OUT_PIN = 11             # GP11 -> transistor/MOSFET/relay for a novelty motor. None = unused.
+PAYOUT_OUT_MS = 1500            # how long that output stays on
+LIGHTS_SIGNAL_PIN = 12          # GP12 -> lights Pico GP6 (its jackpot input). None = unused.
+LIGHTS_SIGNAL_MS = 300          # pulled LOW this long to trigger the lights
+PAYOUT_WIGGLE = True            # reels do a little happy dance
 
 DEBOUNCE_MS = 30
 LOOP_MS = 5
@@ -155,25 +177,121 @@ class PositionalReel:
         self.servo.angle(SYMBOL_ANGLES[self.symbol])
 
 
+class Payout:
+    """Just-for-fun payout: wiggle, lights signal and an optional motor pulse."""
+
+    def __init__(self, reels):
+        self.reels = reels
+        self.out = Pin(PAYOUT_OUT_PIN, Pin.OUT, value=0) if PAYOUT_OUT_PIN is not None else None
+        self.signal = Pin(LIGHTS_SIGNAL_PIN, Pin.OUT, value=1) if LIGHTS_SIGNAL_PIN is not None else None
+        self.out_until = None
+        self.signal_until = None
+
+    def fire(self, reason):
+        print("PAYOUT!", reason)
+        now = time.ticks_ms()
+        if self.signal:
+            self.signal.value(0)                        # active LOW, like the machine inputs
+            self.signal_until = time.ticks_add(now, LIGHTS_SIGNAL_MS)
+        if self.out:
+            self.out.value(1)
+            self.out_until = time.ticks_add(now, PAYOUT_OUT_MS)
+        if PAYOUT_WIGGLE:
+            self.wiggle()
+
+    def wiggle(self):
+        # About 1 second. Positional reels nod around their symbol;
+        # continuous reels rock back and forth and end at neutral.
+        for n in range(6):
+            for r in self.reels:
+                if isinstance(r, PositionalReel):
+                    base = SYMBOL_ANGLES[r.symbol]
+                    r.servo.angle(base + (10 if n % 2 == 0 else -10))
+                else:
+                    r.servo.pulse_us(r.neutral + (120 if n % 2 == 0 else -120))
+            time.sleep_ms(150)
+        for r in self.reels:
+            if isinstance(r, PositionalReel):
+                r.servo.angle(SYMBOL_ANGLES[r.symbol])
+            else:
+                r.servo.pulse_us(r.neutral)
+
+    def update(self):
+        now = time.ticks_ms()
+        if self.signal_until is not None and time.ticks_diff(now, self.signal_until) >= 0:
+            self.signal.value(1)
+            self.signal_until = None
+        if self.out_until is not None and time.ticks_diff(now, self.out_until) >= 0:
+            self.out.value(0)
+            self.out_until = None
+
+
+def read_commands(pending):
+    """Words typed over USB serial (Thonny shell or Pico Flasher's Send box)."""
+    s = ""
+    while _poll and len(s) < 64 and _poll.poll(0):
+        s += sys.stdin.read(1)
+    pending[0] += s
+    lines = pending[0].replace("\r", "\n").split("\n")
+    pending[0] = lines.pop()
+    return [w.strip().lower() for w in lines if w.strip()]
+
+
+def all_lined_up(reels):
+    return all(r.symbol == reels[0].symbol for r in reels)
+
+
 def main():
     Reel = ContinuousReel if SERVO_MODE == "continuous" else PositionalReel
     reels = [Reel(i) for i in range(3)]
     start_btn = Button(START_PIN)
     stop_btns = [Button(p) for p in STOP_PINS]
+    payout = Payout(reels) if PAYOUT_ENABLED else None
+    payout_btn = Button(PAYOUT_BUTTON_PIN) if payout and PAYOUT_BUTTON_PIN is not None else None
+    round_active = False
+    pending = [""]
     print("Slot reels ready (%s mode). Press START." % SERVO_MODE)
+    print("Commands: start, stop1, stop2, stop3, payout")
+    if payout and PAYOUT_ON_LINE_UP and SERVO_MODE == "continuous":
+        print("Note: line-up payout needs positional servos (360 servos can't tell where they stopped).")
+
+    def start():
+        nonlocal round_active
+        print("START")
+        round_active = True
+        for r in reels:
+            r.start()
+
+    def stop(i):
+        print("STOP reel", i + 1)
+        reels[i].stop()
 
     try:
         while True:
             if start_btn.pressed():
-                print("START")
-                for r in reels:
-                    r.start()
+                start()
             for i, b in enumerate(stop_btns):
                 if b.pressed():
-                    print("STOP reel", i + 1)
-                    reels[i].stop()
+                    stop(i)
+            for cmd in read_commands(pending):
+                if cmd == "start":
+                    start()
+                elif cmd in ("stop1", "stop2", "stop3"):
+                    stop(int(cmd[-1]) - 1)
+                elif cmd == "payout" and payout:
+                    payout.fire("command")
             for r in reels:
                 r.update()
+
+            if payout:
+                if payout_btn and payout_btn.pressed():
+                    payout.fire("button")
+                # When the last reel of a round stops, check for a line-up.
+                if round_active and not any(r.spinning for r in reels):
+                    round_active = False
+                    if PAYOUT_ON_LINE_UP and SERVO_MODE == "positional" and all_lined_up(reels):
+                        payout.fire("all reels lined up")
+                payout.update()
             time.sleep_ms(LOOP_MS)
     except KeyboardInterrupt:
         # Ctrl+C / Stop in Thonny: park everything safely
@@ -184,6 +302,11 @@ def main():
         time.sleep_ms(100)
         for r in reels:
             r.servo.off()
+        if payout:
+            if payout.out:
+                payout.out.value(0)
+            if payout.signal:
+                payout.signal.value(1)
         print("Stopped.")
 
 

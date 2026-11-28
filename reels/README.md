@@ -57,6 +57,32 @@ Notes:
 
 If you want different pins, change `SERVO_PINS`, `START_PIN` and `STOP_PINS` at the top of `main.py`.
 
+## Just-for-fun payout
+
+A novelty celebration effect only: no real gambling, money, credits or odds. It fires when:
+
+- you press the **PAYOUT** button (GP10 to G), or
+- all three reels stop on the same symbol (**positional / 180° servos only**: a 360° servo can't tell where it stopped, so with those only the button works, unless you add a position sensor per reel later), or
+- you type `payout` over USB serial (Thonny, or Pico Flasher's **Send** box).
+
+When it fires:
+
+1. the reels do a one-second wiggle,
+2. **GP12** goes LOW for a moment. Wire it to the **lights Pico's GP6** (its jackpot input) and join the two boards' grounds, and the light show plays its jackpot pattern. No optocoupler needed between two Picos.
+3. **GP11** switches on for 1.5 s, for a small novelty motor (a candy or token dispenser). **Never connect a motor straight to the pin**: use a logic-level MOSFET (e.g. IRLZ44N) or a relay module, with a flyback diode across the motor and the motor powered from the 5V supply.
+
+| From | To |
+|---|---|
+| PAYOUT button | GP10 and G |
+| GP11 | MOSFET gate (with a 10 k pull-down) or relay module IN |
+| GP12 | lights Pico GP6, plus a wire joining both Picos' G |
+
+Settings at the top of `main.py`: `PAYOUT_ENABLED`, `PAYOUT_BUTTON_PIN`, `PAYOUT_ON_LINE_UP`, `PAYOUT_OUT_PIN`, `PAYOUT_OUT_MS`, `LIGHTS_SIGNAL_PIN`, `PAYOUT_WIGGLE`. Set any pin to `None` to leave it unused.
+
+You can also type `start`, `stop1`, `stop2` and `stop3` over USB to test without buttons.
+
+**The prebuilt `.uf2` files don't include the payout yet** (they were built before it was added). Use plain MicroPython plus this `main.py` until they're rebuilt.
+
 ## Setup (first time)
 
 ### 1. Put MicroPython on the Pico
