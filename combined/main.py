@@ -14,13 +14,14 @@
 #   PING                       -> PONG:FW=<ver>
 #   GET:STATE                  -> STATE:MODE=<STANDALONE|DIAG>,LEDS=<n>,BRI=<0-255>,PRESET=<id>,PINS=<13 GPs>,
 #                                 TRIMS=<9 us>,UPTIME=<s>,DIRTY=<0|1>,SERVO=<CONT|POS>,SND=<0|1>,VOL=<0-10>,
-#                                 AUDIO=<OK|OFF|NOPIN|NOFILES>
+#                                 AUDIO=<OK|OFF|NOPIN|NOFILES>,PWM=<8|9|10>
 #   MODE:<STANDALONE|DIAG>     SPIN:<ALL|1|2|3>     STOP:<ALL|1|2|3>     JOG:<1|2|3>:<delta_us>
 #   LED:PRESET:<id>            LED:BRI:<0-255>      LED:TEST:<RED|GREEN|BLUE|WALK|OFF>
 #   CFG:LEDS:<1-300>           CFG:TRIM:<1|2|3>:<min_us>,<max_us>,<stop_us>
 #   CFG:PINS:S1=<g>,S2=<g>,S3=<g>,LED=<g>,B1=<g>,B2=<g>,B3=<g>,BS=<g>   (also BET MAXBET CASH RST MOTOR)
 #   CFG:SAVE                   CFG:RESET            SYS:BOOTSEL
 #   SND:ON   SND:OFF   SND:VOL:<0-10>   SND:TEST:<clip name, e.g. jackpot_siren>   SND:STOP
+#   SND:PWM:<8|9|10>           sound carrier 488 / 244 / 122 kHz
 # PINS in STATE are in the order S1 S2 S3 LED B1 B2 B3 BS BET MAXBET CASH RST MOTOR AUD (-1 = not used);
 # TRIMS are min,max,stop for reel 1, then 2, then 3. Protocol changes are live at once, but only
 # CFG:SAVE (or CFG:RESET) writes flash.
@@ -59,7 +60,7 @@ try:
 except Exception:
     _poll = None
 
-FW_VERSION = "2.1.0"
+FW_VERSION = "2.1.1"
 VERSION = 5              # older apps check this with "ping" -> "HELLO picoslot 5"
 
 # "continuous" = 360 degree MG90S (spins forever, no position control)
@@ -137,7 +138,8 @@ MAX_LEDS = 300
 DEFAULT_LEDS = 200
 DEFAULT_BRI = 100          # LED brightness cap 0-255 (100 = ~40%), keeps a full-white frame inside the PSU budget
 CONTINUOUS_SPAN_US = 450   # 360 servos: full-speed pulse distance from the stop pulse
-DEFAULT_VOLUME = 3         # cabinet sound 0-10. Low on purpose: GP14 may go straight into the amp's line input
+DEFAULT_VOLUME = 2         # cabinet sound 0-10. Low on purpose: GP14 may go straight into the amp's line input
+DEFAULT_PWM_BITS = 8       # sound carrier: 8 = 488 kHz (default, above the class-D amp's clock), 9 = 244, 10 = 122 kHz
 
 
 def default_trims():
@@ -151,7 +153,7 @@ def default_trims():
 def default_config():
     return {"led_count": DEFAULT_LEDS, "max_brightness": DEFAULT_BRI, "preset_id": "auto",
             "servo_trims": default_trims(), "pin_map": dict(DEFAULT_PINS),
-            "sound_on": True, "volume": DEFAULT_VOLUME}
+            "sound_on": True, "volume": DEFAULT_VOLUME, "pwm_bits": DEFAULT_PWM_BITS}
 
 
 def trim_error(t):
@@ -209,7 +211,10 @@ def load_config():
         cfg["sound_on"] = saved["sound_on"]
     v = saved.get("volume")
     if isinstance(v, int) and 0 <= v <= 10:
-        cfg["volume"] = v
+        cfg["volume"] = min(v, DEFAULT_VOLUME) if "pwm_bits" not in saved else v   # 2.1.0 saves start quiet
+    b = saved.get("pwm_bits")
+    if b in (8, 9, 10):
+        cfg["pwm_bits"] = b
     if isinstance(saved.get("preset_id"), str):
         cfg["preset_id"] = saved["preset_id"]
     t = saved.get("servo_trims")
@@ -1694,7 +1699,7 @@ def build_hw():
         SND[0] = None
     if sound and PINS.get("audio") is not None:
         try:
-            SND[0] = sound.Sound(PINS["audio"], CFG["volume"], CFG["sound_on"])
+            SND[0] = sound.Sound(PINS["audio"], CFG["volume"], CFG["sound_on"], bits=CFG["pwm_bits"])
         except Exception as e:
             print("SOUND: off (%s)" % e)
 
@@ -1785,10 +1790,10 @@ def state_line():
     pins = ",".join(str(-1 if PINS.get(n) is None else PINS[n]) for _, n in PIN_ROLES)
     trims = ",".join(str(v) for t in CFG["servo_trims"] for v in t)
     return ("STATE:MODE=%s,LEDS=%d,BRI=%d,PRESET=%s,PINS=%s,TRIMS=%s,UPTIME=%d,DIRTY=%d,SERVO=%s,"
-            "SND=%d,VOL=%d,AUDIO=%s") % (
+            "SND=%d,VOL=%d,AUDIO=%s,PWM=%d") % (
         "DIAG" if _mode_now[0] == "app" else "STANDALONE", NUM_LEDS, BRI, CFG["preset_id"], pins, trims,
         _uptime[0] // 1000, 1 if _dirty[0] else 0, "CONT" if SERVO_MODE == "continuous" else "POS",
-        1 if CFG["sound_on"] else 0, CFG["volume"], audio_status())
+        1 if CFG["sound_on"] else 0, CFG["volume"], audio_status(), CFG["pwm_bits"])
 
 
 def protocol(line):
@@ -1913,11 +1918,12 @@ def _protocol(head, sub, parts):
             ruler_off()
             set_leds(d["led_count"])
             set_show(d["preset_id"])
-            CFG["sound_on"], CFG["volume"] = d["sound_on"], d["volume"]
+            CFG["sound_on"], CFG["volume"], CFG["pwm_bits"] = d["sound_on"], d["volume"], d["pwm_bits"]
             apply_pins(d["pin_map"])
             if SND[0]:
                 SND[0].set_on(CFG["sound_on"])
                 SND[0].set_volume(CFG["volume"])
+                SND[0].set_bits(CFG["pwm_bits"])
             for r in REELS:
                 r.apply_trim()
             save_config()
@@ -1944,6 +1950,16 @@ def _protocol(head, sub, parts):
             if SND[0]:
                 SND[0].silence()
             return "OK:SND=STOP"
+        if sub == "PWM":                           # carrier: 8 = 488 kHz, 9 = 244 kHz, 10 = 122 kHz
+            b = int(parts[2])
+            if b not in (8, 9, 10):
+                raise ProtoError("BAD_PWM")
+            CFG["pwm_bits"] = b
+            _dirty[0] = True
+            if SND[0]:
+                SND[0].set_bits(b)
+                return "OK:PWM=%d,KHZ=%d" % (b, SND[0].carrier_khz())
+            return "OK:PWM=%d" % b
         if sub == "TEST":
             name = parts[2].strip().lower()
             if not SND[0]:

@@ -2,7 +2,16 @@
 
 Service, calibration and diagnostics console for the one-Pico slot machine (3 servo reels + LED light show) over USB-C.
 
-## What's new (slot firmware 2.1.0): cabinet sound
+## What's new (slot firmware 2.1.1): fixes the squeal
+
+- 2.1.0 squealed through the cabinet amp: its 122 kHz sound carrier beat against the class-D amp's own ~300 kHz
+  clock. The carrier is now **488 kHz**, and the sound pin sits at **0 V with no carrier** whenever nothing has
+  played for 8 s (it eases in and out, no thump).
+- **Volume starts at 2 of 10** (a volume saved by 2.1.0 is capped to 2 once).
+- New **Carrier** buttons on the Cabinet sound card (488 / 244 / 122 kHz) in case another one is quieter on your amp.
+- Tap **Install controller** after updating so the Pico gets firmware 2.1.1.
+
+## Slot firmware 2.1.0: cabinet sound
 
 - **Sound effects from the cabinet speaker.** The Pico plays 20 clips (reel start, ticks, each reel stop, near miss,
   win, bonus fanfare, jackpot siren, coins, payout, error, attract jingle) from its own flash out of **GP14** into the
@@ -16,13 +25,13 @@ Service, calibration and diagnostics console for the one-Pico slot machine (3 se
 ## Wiring the amp (stereo TPA3110-type board)
 
 GP14 straight to the amp's L input, Pico GND to the middle (ground) input pin. The amp runs from a 12 V adapter on
-VCC / GND. Speaker on L+ and L− only; never tie L− or R− to ground. Volume starts low (3 of 10) because the pin swings
+VCC / GND. Speaker on L+ and L− only; never tie L− or R− to ground. Volume starts low (2 of 10) because the pin swings
 the full 3.3 V; turn it up on the Cabinet sound card. Optional later: 4.7 kΩ in the GP14 wire with 1 kΩ + 10 nF from L
 to ground for cleaner sound.
 
-Not yet run on the cabinet: the sound player was checked in a desktop simulation only.
+2.1.1 was checked in a desktop simulation; not yet heard on the cabinet.
 
 ## Install
 
 1. Download the **.apk** below (under *Assets*) and open it. It installs over the old version.
-2. Plug in the Pico, then on the **Diagnostics** tab tap **Install controller on the Pico** (slot firmware 2.1.0).
+2. Plug in the Pico, then on the **Diagnostics** tab tap **Install controller on the Pico** (slot firmware 2.1.1).

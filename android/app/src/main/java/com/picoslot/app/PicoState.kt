@@ -60,7 +60,7 @@ data class PicoState(
     val dirty: Boolean,
     val continuous: Boolean,
     val soundOn: Boolean? = null,     // null: firmware before 2.1.0 (no cabinet sound)
-    val volume: Int = 3,              // 0-10
+    val volume: Int = 2,              // 0-10
     val audio: String? = null,        // OK, OFF, NOPIN (no sound pin), NOFILES (sound.py missing)
 ) {
     companion object {
@@ -87,7 +87,7 @@ data class PicoState(
                 dirty = fields["DIRTY"]?.firstOrNull() == "1",
                 continuous = fields["SERVO"]?.firstOrNull() != "POS",
                 soundOn = fields["SND"]?.firstOrNull()?.let { it == "1" },
-                volume = fields["VOL"]?.firstOrNull()?.toIntOrNull() ?: 3,
+                volume = fields["VOL"]?.firstOrNull()?.toIntOrNull() ?: 2,
                 audio = fields["AUDIO"]?.firstOrNull(),
             )
         }.getOrNull()
