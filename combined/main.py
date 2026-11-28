@@ -32,7 +32,7 @@ LED_PIN = 15             # GP15 -> 330 ohm resistor -> LED strip DIN (via level 
 NUM_LEDS = 100           # total LEDs on the strip (run the count test to find the real number)
 COUNT_TEST = False       # at power-up, show an LED ruler for 20 s. Set False once NUM_LEDS is right.
 COUNT_MAX = 300          # the ruler drives this many LEDs so it can't come up short
-BRIGHTNESS = 0.35        # 0.0-1.0 global cap. Keeps current (and heat) down.
+BRIGHTNESS = 0.15        # 0.0-1.0 global cap. 0.15 is safe on a phone charger; raise it (or use the app slider) with a 5V 4A+ supply.
 FPS = 50
 
 # Optional zones: name -> (first LED, count). Patterns use the whole strip,

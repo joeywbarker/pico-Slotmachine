@@ -74,7 +74,7 @@ class MainActivity : Activity() {
         val speedLabel = findViewById<TextView>(R.id.speedLabel)
         slider(findViewById(R.id.speed), 250, { "Spin speed · ${it + 200}" }, speedLabel) { "speed ${it + 200}" }
         val brightLabel = findViewById<TextView>(R.id.brightLabel)
-        slider(findViewById(R.id.brightness), 30, { "Brightness · ${it + 5}%" }, brightLabel) {
+        slider(findViewById(R.id.brightness), 10, { "Brightness · ${it + 5}%" }, brightLabel) {
             "brightness %.2f".format(java.util.Locale.US, (it + 5) / 100f)
         }
 
