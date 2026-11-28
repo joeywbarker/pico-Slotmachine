@@ -18,7 +18,10 @@ import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
@@ -44,6 +47,7 @@ class MainActivity : Activity() {
     private val reelState = arrayOfNulls<TextView>(3)
     private lateinit var speedBar: SeekBar
     private lateinit var speedLabel: TextView
+    private lateinit var ledCount: EditText
     private var dragging = false
     private var lastSpeedSent = 0L
     private var programVersion = 0          // from "HELLO picoslot <n>", 0 = not heard yet
@@ -97,6 +101,13 @@ class MainActivity : Activity() {
         slider(findViewById(R.id.brightness), 10, { "Brightness · ${it + 5}%" }, brightLabel) {
             "brightness %.2f".format(java.util.Locale.US, (it + 5) / 100f)
         }
+
+        ledCount = findViewById(R.id.ledCount)
+        findViewById<Button>(R.id.ledSet).setOnClickListener { setLeds() }
+        ledCount.setOnEditorActionListener { _, action, _ -> if (action == EditorInfo.IME_ACTION_DONE) { setLeds(); true } else false }
+        controls += ledCount
+        controls += findViewById<View>(R.id.ledSet)
+        bind(findViewById(R.id.ruler), "ruler")
 
         findViewById<Button>(R.id.install).setOnClickListener { confirmInstall() }
         controls += findViewById<View>(R.id.install)
@@ -286,12 +297,25 @@ class MainActivity : Activity() {
                 }
                 return
             }
+            line.startsWith("LEDS ") -> {
+                line.removePrefix("LEDS ").trim().toIntOrNull()?.let { if (!ledCount.hasFocus()) ledCount.setText(it.toString()) }
+                log("LED count set to ${line.removePrefix("LEDS ").trim()}. The Pico will remember it.")
+                return
+            }
             line.startsWith("HELLO picoslot") -> {
                 val first = programVersion == 0
-                programVersion = line.split(" ").getOrNull(2)?.toIntOrNull() ?: 1
+                val words = line.split(" ")
+                programVersion = words.getOrNull(2)?.toIntOrNull() ?: 1
+                words.getOrNull(4)?.toIntOrNull()?.let { if (!ledCount.hasFocus()) ledCount.setText(it.toString()) }
                 atPrompt = false; oldProgram = false
                 controller.text = "slot program v$programVersion ✓"
                 controller.setTextColor(getColor(R.color.ok))
+                if (first && programVersion < BUNDLED_VERSION) {
+                    controller.text = "update ready · tap Install"
+                    controller.setTextColor(getColor(R.color.warn))
+                    log("The Pico has slot program v$programVersion. This app carries v$BUNDLED_VERSION (adds the LED count). " +
+                        "Tap \"Install controller on the Pico\" to update.")
+                }
                 if (first) {
                     log("The slot program is running. Ready to spin.")
                     // Make the Pico match the sliders (it starts at full speed after every power-up).
@@ -308,6 +332,15 @@ class MainActivity : Activity() {
             line.startsWith(">>>") || line.contains("NameError") -> { atPrompt = true; programVersion = 0 }
         }
         log(line)
+    }
+
+    private fun setLeds() {
+        val n = ledCount.text.toString().trim().toIntOrNull()
+        if (n == null || n < 1 || n > 1000) return log("Type how many LEDs the strip has (1-1000).")
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(ledCount.windowToken, 0)
+        ledCount.clearFocus()
+        if (programVersion in 1 until 3) log("This needs the newer slot program. Tap \"Install controller on the Pico\" first.")
+        send("leds $n")
     }
 
     // ---- checking that the slot program answers ----
@@ -475,5 +508,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val ACTION_PERMISSION = "com.picoslot.app.USB_PERMISSION"
+        /** VERSION in the combined/main.py this app ships. */
+        private const val BUNDLED_VERSION = 3
     }
 }
