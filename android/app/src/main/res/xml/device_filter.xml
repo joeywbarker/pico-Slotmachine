@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Raspberry Pi 0x2E8A: every RP2040/RP2350 board in BOOTSEL mode, plus pico-sdk firmware. -->
+    <usb-device vendor-id="11914" />
+    <!-- Adafruit 0x239A (Feather, QT Py running CircuitPython/Arduino). -->
+    <usb-device vendor-id="9114" />
+    <!-- Seeed Studio 0x2886 (XIAO). -->
+    <usb-device vendor-id="10374" />
+    <!-- SparkFun 0x1B4F (Pro Micro, Thing Plus). -->
+    <usb-device vendor-id="6991" />
+</resources>
