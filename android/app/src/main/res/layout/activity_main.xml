@@ -75,39 +75,63 @@
         <!-- Reels -->
         <LinearLayout style="@style/Card" android:layout_marginTop="22dp">
 
-            <TextView style="@style/Eyebrow" android:text="Reels" />
-
-            <Button
-                android:id="@+id/spin"
-                android:layout_width="match_parent"
-                android:layout_height="76dp"
-                android:layout_marginTop="12dp"
-                android:background="@drawable/bg_button_primary"
-                android:fontFamily="sans-serif-black"
-                android:stateListAnimator="@null"
-                android:text="SPIN"
-                android:textColor="@color/text"
-                android:textSize="26sp" />
-
             <LinearLayout
-                android:id="@+id/stops"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:orientation="horizontal" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
-            <Button
-                android:id="@+id/payout"
+                <TextView style="@style/Eyebrow" android:text="Reels" />
+
+                <TextView
+                    android:id="@+id/controller"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:gravity="end"
+                    android:textColor="@color/text_dim"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="52dp"
-                android:layout_marginTop="10dp"
-                android:background="@drawable/bg_button_gold"
-                android:fontFamily="sans-serif-medium"
-                android:stateListAnimator="@null"
-                android:text="★  PAYOUT  ★"
-                android:textAllCaps="false"
-                android:textColor="#1A1200"
-                android:textSize="17sp" />
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/spinAll"
+                    android:layout_width="0dp"
+                    android:layout_height="76dp"
+                    android:layout_weight="1.4"
+                    android:background="@drawable/bg_button_primary"
+                    android:fontFamily="sans-serif-black"
+                    android:stateListAnimator="@null"
+                    android:text="SPIN ALL"
+                    android:textColor="@color/text"
+                    android:textSize="22sp" />
+
+                <Button
+                    android:id="@+id/stopAll"
+                    android:layout_width="0dp"
+                    android:layout_height="76dp"
+                    android:layout_marginStart="10dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_button_stop"
+                    android:fontFamily="sans-serif-black"
+                    android:stateListAnimator="@null"
+                    android:text="STOP ALL"
+                    android:textColor="@color/text"
+                    android:textSize="18sp" />
+            </LinearLayout>
+
+            <!-- One column per reel: name, live state from the Pico, START and STOP. Built in MainActivity. -->
+            <LinearLayout
+                android:id="@+id/reels"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:orientation="horizontal" />
 
             <TextView
                 android:id="@+id/speedLabel"
@@ -120,7 +144,25 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:max="300" />
+                android:max="99" />
+
+            <Button
+                android:id="@+id/payout"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:layout_marginTop="14dp"
+                android:background="@drawable/bg_button_gold"
+                android:fontFamily="sans-serif-medium"
+                android:stateListAnimator="@null"
+                android:text="★  PAYOUT  ★"
+                android:textAllCaps="false"
+                android:textColor="#1A1200"
+                android:textSize="17sp" />
+
+            <TextView
+                style="@style/Body"
+                android:layout_marginTop="10dp"
+                android:text="The cabinet's own START and STOP buttons keep working too. Speed changes apply right away, even mid-spin." />
         </LinearLayout>
 
         <!-- Lights -->
@@ -182,6 +224,13 @@
                 android:layout_width="match_parent"
                 android:layout_marginTop="10dp"
                 android:text="Install controller on the Pico" />
+
+            <Button
+                android:id="@+id/restart"
+                style="@style/ButtonGhost"
+                android:layout_width="match_parent"
+                android:layout_marginTop="8dp"
+                android:text="Restart the program on the Pico" />
 
             <TextView
                 style="@style/Body"

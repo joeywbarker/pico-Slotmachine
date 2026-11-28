@@ -42,17 +42,30 @@ Or with Thonny: open `combined/main.py` and save it to the Pico as `main.py`.
 
 ## Control from the phone
 
-Type these into Pico Flasher's **Send** box (or Thonny's shell) while it runs:
+The **Pico Slot** app has buttons for all of this. You can also type these into Thonny's shell or Pico Flasher's **Send** box
+while it runs. The cabinet buttons keep working at the same time.
 
 | Command | Does |
 |---|---|
-| `start`, `stop1`, `stop2`, `stop3` | spin and stop reels, same as the buttons |
+| `spin` | every stopped reel starts (same as the cabinet START button; `start` also works) |
+| `stop` | every reel stops (`stopall` also works) |
+| `spin1`, `spin2`, `spin3` | start just that reel (`start1`..`start3` also work) |
+| `stop1`, `stop2`, `stop3` | stop just that reel, same as the cabinet STOP buttons |
+| `speed 60` | spin speed in percent (1-100), changes live, even mid-spin |
 | `payout` | the just-for-fun payout (wiggle + jackpot lights + motor) |
 | `show rainbow` / `marquee` / `comet` / `twinkle` / `breathe` | pick the attract light show |
 | `show auto` | cycle through all attract shows again |
-| `speed 450` | reel spin speed, live (360 servos: pulse offset, ~400-500 is full speed) |
 | `brightness 0.5` | change brightness until the next power-up |
 | `coin`, `win`, `bigwin`, `jackpot`, `attract`, `next`, `idle` | play any light show by hand |
+| `ping`, `status` | the Pico answers `HELLO picoslot 2 ...` and its reel state |
+
+Every command gets an answer: `ok <command>`, or `error ...` if it wasn't understood. Whenever a reel starts or stops
+(from the app or a cabinet button) the Pico prints `REELS 1 0 1 SPEED 60` (1 = spinning), which the app uses for its
+Spinning / Stopped indicators.
+
+**Speed:** 360° servos only change speed close to their stop point and are flat out by roughly 200-250 µs, so the percent
+is mapped on a curve (`SLOWEST_US` at 1%, `SPIN_OFFSET_US` at 100%). 50% is a clearly slower reel. Old-style
+`speed 450` (a pulse offset) is still accepted.
 
 The payout is a novelty effect only: no real gambling, money, credits or odds.
 

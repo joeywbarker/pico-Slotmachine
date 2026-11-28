@@ -1,14 +1,23 @@
 # main.py  -  ONE-PICO SLOT MACHINE: 3 servo reels + LED light show (MicroPython)
 #
-#   START            -> reels spin, lights play the spin show
-#   STOP 1/2/3       -> stops that reel (the lights flash as each one stops)
-#   PAYOUT / line-up -> just-for-fun payout: reels wiggle, jackpot light show,
-#                       optional novelty motor. No money, credits or odds.
+#   Cabinet START button  -> all reels spin, lights play the spin show
+#   Cabinet STOP 1/2/3    -> stops that reel (the lights flash as each one stops)
+#   PAYOUT / line-up      -> just-for-fun payout: reels wiggle, jackpot light show,
+#                            optional novelty motor. No money, credits or odds.
 #
-# Control it from a phone (Pico Flasher > Code > MicroPython > Send) or Thonny by typing:
-#   start  stop1  stop2  stop3  payout
+# The Pico Slot phone app (or Thonny / Pico Flasher's Send box) sends these words, one per line.
+# The cabinet buttons keep working at the same time.
+#   spin            all stopped reels start        (old name "start" still works)
+#   stop            all reels stop                 (also "stopall")
+#   spin1 spin2 spin3   start one reel             (also "start1".."start3")
+#   stop1 stop2 stop3   stop one reel
+#   speed 60        spin speed in percent, 1-100, changes live while spinning
+#   payout   status   ping
 #   show rainbow | marquee | comet | twinkle | breathe | auto     (pick the attract show)
-#   speed 450   brightness 0.5   coin  win  bigwin  jackpot  attract  next  idle
+#   brightness 0.5   coin  win  bigwin  jackpot  attract  next  idle
+#
+# Every command is answered with "ok <command>" (or "error ..."), and reel changes are reported as
+# "REELS <1|0> <1|0> <1|0> SPEED <pct>" (1 = spinning), so the app can show what really happens.
 #
 # Save this file to the Pico as "main.py" so it runs on power-up.
 
@@ -34,6 +43,7 @@ COUNT_TEST = False       # at power-up, show an LED ruler for 20 s. Set False on
 COUNT_MAX = 300          # the ruler drives this many LEDs so it can't come up short
 BRIGHTNESS = 0.15        # 0.0-1.0 global cap. 0.15 is safe on a phone charger; raise it (or use the app slider) with a 5V 4A+ supply.
 FPS = 50
+VERSION = 2              # the app checks this with "ping" -> "HELLO picoslot 2"
 
 # Optional zones: name -> (first LED, count). Patterns use the whole strip,
 # but WIN/JACKPOT use "topper" for extra flash if you define it.
@@ -416,10 +426,14 @@ STOP_PINS = (7, 8, 9)           # GP7, GP8, GP9 -> STOP buttons for reel 1, 2, 3
 # but every cheap 360 servo is a little different. If a reel creeps when it
 # should be stopped, nudge its value up or down by 5-10 until it stays still.
 NEUTRAL_US = [1500, 1500, 1500]
-# How far from neutral to drive when spinning (bigger = faster). Around 400-500
-# is full speed for most 360 servos; past that they don't get faster.
-# Use a negative number to spin the other way. Change it live by typing "speed 450".
+# How far from neutral to drive at 100% speed. Around 400-500 is full speed for most
+# 360 servos. Use a negative number to spin the other way.
 SPIN_OFFSET_US = 450
+# Speed in percent (1-100), changed live by the app's slider or by typing "speed 60".
+# Cheap 360 servos only change speed close to neutral and are flat-out by about 200-250 us,
+# so the percent is mapped on a curve: 50% is a clearly slower reel, not nearly full speed.
+SPEED_PCT = 100
+SLOWEST_US = 35                 # pulse offset at 1%: just above the servo's dead band
 # Give each reel a slightly different speed so they don't look identical.
 SPEED_VARIATION_US = (0, 20, -20)
 # Real-reel feel: a short kick backwards, a quick ramp to full speed, a fast
@@ -502,27 +516,34 @@ class ContinuousReel:
         self.index = index
         self.servo = Servo(SERVO_PINS[index])
         self.neutral = NEUTRAL_US[index]
-        self.set_speed(SPIN_OFFSET_US)
+        self.set_speed(speed_offset(SPEED_PCT))
         self.spinning = False
         self.started_at = None
         self.stopping_since = None
         self.servo.pulse_us(self.neutral)
 
     def set_speed(self, offset):
-        self.spin_us = self.neutral + offset + SPEED_VARIATION_US[self.index]
+        # the per-reel variation shrinks with the speed so a slow reel never lands in the dead band
+        vary = SPEED_VARIATION_US[self.index] * abs(offset) // max(1, abs(SPIN_OFFSET_US))
+        self.spin_us = self.neutral + offset + vary
         self.sign = 1 if offset >= 0 else -1
 
     def start(self):
+        if self.spinning:
+            return False
         self.spinning = True
         self.stopping_since = None
         self.started_at = time.ticks_ms()
         self.update()
+        return True
 
     def stop(self):
-        if self.spinning:
-            self.spinning = False
-            self.started_at = None
-            self.stopping_since = time.ticks_ms()
+        if not self.spinning:
+            return False
+        self.spinning = False
+        self.started_at = None
+        self.stopping_since = time.ticks_ms()
+        return True
 
     def update(self):
         now = time.ticks_ms()
@@ -531,12 +552,15 @@ class ContinuousReel:
             t = time.ticks_diff(now, self.started_at)
             if t < WINDUP_MS:
                 self.servo.pulse_us(self.neutral - self.sign * 120)   # little kick backwards
-            elif t < WINDUP_MS + SPINUP_MS:
+                return
+            if t < WINDUP_MS + SPINUP_MS:
                 k = (t - WINDUP_MS) / SPINUP_MS                       # 0 -> 1
                 self.servo.pulse_us(self.neutral + full * k)
+                return
             else:
-                self.servo.pulse_us(self.spin_us)
                 self.started_at = None                                # at full speed
+        if self.spinning:
+            self.servo.pulse_us(self.spin_us)                         # every loop, so speed changes apply at once
             return
         if self.stopping_since is None:
             return
@@ -563,12 +587,18 @@ class PositionalReel:
         self.servo.angle(SYMBOL_ANGLES[self.symbol])
 
     def start(self):
+        if self.spinning:
+            return False
         self.spinning = True
         # random start offset so the reels don't step in lockstep
         self.last_step = time.ticks_add(time.ticks_ms(), -random.randint(0, STEP_MS))
+        return True
 
     def stop(self):
+        if not self.spinning:
+            return False
         self.spinning = False         # stays on the symbol it is showing
+        return True
 
     def update(self):
         if not self.spinning:
@@ -683,49 +713,91 @@ def pause(ms):
         time.sleep_ms(LOOP_MS)
 
 
+def speed_offset(pct):
+    """Speed percent (1-100) -> pulse offset from neutral for 360 servos, on a curve (see SPEED_PCT)."""
+    k = max(1, min(100, pct)) / 100
+    full = abs(SPIN_OFFSET_US)
+    off = SLOWEST_US + (full - SLOWEST_US) * k * k
+    return int(off if SPIN_OFFSET_US >= 0 else -off)
+
+
+def set_speed(pct, reels):
+    global SPEED_PCT, STEP_MS
+    SPEED_PCT = max(1, min(100, pct))
+    for r in reels:
+        if isinstance(r, ContinuousReel):
+            r.set_speed(speed_offset(SPEED_PCT))
+    # positional servos: 100% = 40 ms per symbol, 1% = 300 ms
+    STEP_MS = int(300 - 260 * (SPEED_PCT - 1) / 99)
+
+
+def report(reels):
+    print("REELS %d %d %d SPEED %d" % (tuple(1 if r.spinning else 0 for r in reels) + (SPEED_PCT,)))
+
+
 def command(word, reels, start, stop, payout):
     parts = word.split()
     if not parts:
         return
     cmd = parts[0]
-    if cmd == "start":
-        start()
-    elif cmd in ("stop1", "stop2", "stop3"):
-        stop(int(cmd[-1]) - 1)
+    arg = parts[1] if len(parts) > 1 else None
+    ok = True
+    if cmd in ("spin", "start", "spinall", "startall"):
+        start(None)
+    elif cmd in ("stop", "stopall"):
+        stop(None)
+    elif len(cmd) > 1 and cmd[-1] in "123" and cmd[:-1] in ("spin", "start", "stop"):
+        n = int(cmd[-1]) - 1
+        start(n) if cmd[:-1] != "stop" else stop(n)
     elif cmd == "payout":
         if payout:
             payout.fire("command")
-    elif cmd == "show" and len(parts) > 1:
-        name = parts[1]
-        ATTRACT_PLAYLIST[:] = DEFAULT_PLAYLIST if name == "auto" else ([SHOWS[name]] if name in SHOWS else ATTRACT_PLAYLIST)
-        if name != "auto" and name not in SHOWS:
-            print("shows:", " ".join(SHOWS), "auto")
+        else:
+            print("error payout is turned off (PAYOUT_ENABLED)")
+            ok = False
+    elif cmd in ("ping", "hello"):
+        print("HELLO picoslot %d %s %d" % (VERSION, SERVO_MODE, NUM_LEDS))
+    elif cmd == "status":
+        pass                         # REELS line below
+    elif cmd == "show" and arg:
+        if arg == "auto":
+            ATTRACT_PLAYLIST[:] = DEFAULT_PLAYLIST
+        elif arg in SHOWS:
+            ATTRACT_PLAYLIST[:] = [SHOWS[arg]]
+        else:
+            print("error shows are:", " ".join(SHOWS), "auto")
             return
         _show.attract_idx = 0
         lights_event("attract")
-        print("show:", name)
-    elif cmd == "speed" and len(parts) > 1:
+    elif cmd == "speed" and arg:
         try:
-            v = int(parts[1])
-            for r in reels:
-                if isinstance(r, ContinuousReel):
-                    r.set_speed(v)
-                    if r.spinning and r.started_at is None:
-                        r.servo.pulse_us(r.spin_us)
-                else:
-                    globals()["STEP_MS"] = max(20, v)
-            print("speed:", v)
+            v = int(float(arg))
         except ValueError:
-            print("speed takes a number, e.g. speed 450 (360 servos) or speed 60 (ms per step, 180 servos)")
-    elif cmd == "brightness" and len(parts) > 1:
+            print("error speed takes a percent, e.g. speed 60")
+            return
+        if v > 100:                  # old style: a pulse offset in us (e.g. "speed 450")
+            v = int(100 * max(0, (v - SLOWEST_US) / max(1, abs(SPIN_OFFSET_US) - SLOWEST_US)) ** 0.5)
+        set_speed(v, reels)
+    elif cmd == "brightness" and arg:
         global BRIGHTNESS
         try:
-            BRIGHTNESS = max(0.0, min(1.0, float(parts[1])))
-            print("brightness:", BRIGHTNESS)
+            BRIGHTNESS = max(0.0, min(1.0, float(arg)))
         except ValueError:
-            print("brightness takes a number from 0 to 1")
+            print("error brightness takes a number from 0 to 1")
+            return
+    elif cmd in LIGHT_WORDS:
+        lights_event(word)
     else:
-        lights_event(word)          # coin, win, bigwin, jackpot, attract, next, idle, door...
+        print("error unknown command:", word)
+        return
+    if ok:
+        print("ok", word)
+    if cmd in ("speed", "status", "ping", "hello"):
+        report(reels)               # reel starts and stops are reported by the main loop
+
+
+LIGHT_WORDS = ("coin", "credit", "win", "bigwin", "jackpot", "attract", "next", "idle",
+               "door", "door_end", "tilt", "tilt_end", "reset")
 
 
 def main():
@@ -750,18 +822,22 @@ def main():
     state = {"round": False}
     usb_pending, uart_pending = [""], [""]
 
-    def start():
-        print("START")
-        state["round"] = True
-        lights_event("spin")
-        for r in reels:
-            r.start()
-
-    def stop(i):
-        if not reels[i].spinning:
+    def start(i=None):
+        """i = reel index 0-2, or None for every reel that is stopped."""
+        started = [n for n in (range(3) if i is None else (i,)) if reels[n].start()]
+        if not started:
             return
-        print("STOP reel", i + 1)
-        reels[i].stop()
+        print("SPIN reel", " ".join(str(n + 1) for n in started))
+        if not state["round"]:
+            lights_event("spin")
+        state["round"] = True
+
+    def stop(i=None):
+        """i = reel index 0-2, or None for all spinning reels."""
+        stopped = [n for n in (range(3) if i is None else (i,)) if reels[n].stop()]
+        if not stopped:
+            return
+        print("STOP reel", " ".join(str(n + 1) for n in stopped))
         _flash_at[0] = time.ticks_ms()
 
     def usb_read():
@@ -778,16 +854,18 @@ def main():
                 return None
         return None
 
-    print("Slot machine ready (%s servos, %d LEDs). Press START." % (SERVO_MODE, NUM_LEDS))
-    print("Commands: start stop1 stop2 stop3 payout speed <n> | show rainbow/marquee/comet/twinkle/breathe/auto | brightness 0.5")
+    print("HELLO picoslot %d %s %d" % (VERSION, SERVO_MODE, NUM_LEDS))
+    print("Slot machine ready. Press the cabinet START button or SPIN ALL in the app.")
+    print("Commands: spin stop spin1-3 stop1-3 speed <1-100> payout status | show rainbow/marquee/comet/twinkle/breathe/auto | brightness 0.5")
     if payout and PAYOUT_ON_LINE_UP and SERVO_MODE == "continuous":
         print("Note: line-up payout needs positional servos (360 servos can't tell where they stopped).")
 
     try:
         while True:
             now = time.ticks_ms()
+            before = [r.spinning for r in reels]
             if start_btn.pressed():
-                start()
+                start(None)
             for i, b in enumerate(stop_btns):
                 if b.pressed():
                     stop(i)
@@ -799,6 +877,8 @@ def main():
                 lights_event(line)
             for r in reels:
                 r.update()
+            if [r.spinning for r in reels] != before:
+                report(reels)       # tells the app about cabinet buttons too
             if payout:
                 if payout_btn and payout_btn.pressed():
                     payout.fire("button")
