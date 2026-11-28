@@ -1,39 +1,30 @@
 # main.py  -  ONE-PICO SLOT MACHINE: 3 servo reels + LED light show (MicroPython)
 #
-# Two ways to play:
-#   APP MODE (phone app talking to the Pico): START spins all reels, STOP 1/2/3 stop them,
-#     PAYOUT plays the just-for-fun payout, exactly as before.
-#   PACHISLO MODE (no app for a few seconds, or "mode pachislo"): a stand-alone skill-stop game.
-#     BET (old START) inserts play tokens and bets 1-3, MAX BET bets 3, the LEVER spins
+# Power-up goes straight into STANDALONE (the pachislo skill-stop game) with the settings saved in
+# config.json. Nothing waits for USB: the phone app is an occasional service / calibration console.
+#
+#   STANDALONE: BET inserts play tokens and bets 1-3, MAX BET bets 3, the LEVER (spin button) spins
 #     (or hold BET / press BET again at 3), STOP 1/2/3 stop each reel, then the lights show
-#     WIN / REGULAR BONUS / BIG BONUS / LOSS. CASH OUT (old PAYOUT) empties the credit meter.
+#     WIN / REGULAR BONUS / BIG BONUS / LOSS. CASH OUT empties the credit meter.
 #     Credits are pretend play tokens: no money, nothing to buy, just a decorative novelty.
+#   DIAG: the app drives the reels directly (SPIN / STOP / JOG), cabinet button presses are reported
+#     as EVT:BTN:<id>:<1|0> lines, and the cabinet falls back to STANDALONE after 8 s of serial silence.
 #
-# All GPIO pins are in the PIN MAP block just below the imports.
+# Service protocol (115200 baud, one command per line, answered with OK:<msg> or ERR:<reason>):
+#   PING                       -> PONG:FW=<ver>
+#   GET:STATE                  -> STATE:MODE=<STANDALONE|DIAG>,LEDS=<n>,BRI=<0-255>,PRESET=<id>,PINS=<13 GPs>,
+#                                 TRIMS=<9 us>,UPTIME=<s>,DIRTY=<0|1>,SERVO=<CONT|POS>
+#   MODE:<STANDALONE|DIAG>     SPIN:<ALL|1|2|3>     STOP:<ALL|1|2|3>     JOG:<1|2|3>:<delta_us>
+#   LED:PRESET:<id>            LED:BRI:<0-255>      LED:TEST:<RED|GREEN|BLUE|WALK|OFF>
+#   CFG:LEDS:<1-300>           CFG:TRIM:<1|2|3>:<min_us>,<max_us>,<stop_us>
+#   CFG:PINS:S1=<g>,S2=<g>,S3=<g>,LED=<g>,B1=<g>,B2=<g>,B3=<g>,BS=<g>   (also BET MAXBET CASH RST MOTOR)
+#   CFG:SAVE                   CFG:RESET            SYS:BOOTSEL
+# PINS in STATE are in the order S1 S2 S3 LED B1 B2 B3 BS BET MAXBET CASH RST MOTOR (-1 = not used);
+# TRIMS are min,max,stop for reel 1, then 2, then 3. Protocol changes are live at once, but only
+# CFG:SAVE (or CFG:RESET) writes flash.
 #
-# The Pico Slot phone app (or Thonny / Pico Flasher's Send box) sends these words, one per line.
-# The cabinet buttons keep working at the same time.
-#   spin            all stopped reels start        (old name "start" still works)
-#   stop            all reels stop                 (also "stopall")
-#   spin1 spin2 spin3   start one reel             (also "start1".."start3")
-#   stop1 stop2 stop3   stop one reel
-#   speed 60        spin speed in percent, 1-100, changes live while spinning
-#   payout   status   ping
-#   show rainbow | marquee | comet | twinkle | breathe | auto     (pick the attract show)
-#   brightness 0.5   coin  win  bigwin  jackpot  attract  next  idle
-#   leds 230        how many LEDs the strip has (saved on the Pico in leds.txt)
-#   ruler           LED ruler for 30 s to count them ("ruler off" ends it)
-#   mode auto | app | pachislo      who owns the cabinet buttons (auto = pachislo when no app)
-#   bet  maxbet  lever  cashout  reset  odds 1-6  game     pachislo buttons / status
-#   pins            list the pin map;  pinmap led=15 lever=3 ... (saves pins.json, restarts)
-#   preset save NAME TYPE SPEED RRGGBB RRGGBB RRGGBB  |  preset try TYPE SPEED c1 c2 c3
-#   preset play NAME | preset use SLOT NAME|none | preset del NAME | preset list
-#     TYPE = solid breathe chase comet strobe rainbow sparkle wipe gradient, SPEED 1-100
-#     SLOT = attract idle bet spin reach win reg big bonus loss
-#
-# Every command is answered with "ok <command>" (or "error ..."), and reel changes are reported as
-# "REELS <1|0> <1|0> <1|0> SPEED <pct>" (1 = spinning), so the app can show what really happens.
-# The game reports "GAME <state> <credits> <bet> <games> <bonus games left> <odds> <mode>".
+# The older lowercase words (spin, stop1, speed 60, show rainbow, preset ..., bet, mode auto ...) still
+# work for Thonny and older app versions; see combined/README.md.
 #
 # Save this file to the Pico as "main.py" so it runs on power-up.
 
@@ -42,9 +33,16 @@ import random
 import time
 import math
 import sys
+import os
 import machine
 import neopixel
 import json
+
+try:
+    import rp2
+    import array
+except ImportError:
+    rp2 = None
 
 try:
     import select
@@ -53,59 +51,182 @@ try:
 except Exception:
     _poll = None
 
-# ================================================================ PIN MAP  (edit pins here)
-# Every GPIO the machine uses. Buttons/switches go from the pin to G (GND), internal pull-up,
-# so a pin with nothing wired just reads "not pressed". None = not used.
-# The app's "Pin map" saves pins.json on the Pico, which wins over this table.
-# Free on the Waveshare RP2040-Zero and the Pico: GP12, GP13, GP14, GP26, GP27, GP28, GP29.
-PINS = {
+FW_VERSION = "2.0.0"
+VERSION = 5              # older apps check this with "ping" -> "HELLO picoslot 5"
+
+# "continuous" = 360 degree MG90S (spins forever, no position control)
+# "positional" = normal 180 degree MG90S (moves to an angle and holds it)
+SERVO_MODE = "continuous"
+REEL_DIRECTION = 1       # -1 spins the 360 reels the other way (towards each trim's min pulse)
+
+# ================================================================ PIN MAP
+# Protocol key -> internal name. Buttons/switches go from the pin to G (GND) with the internal
+# pull-up, so a pin with nothing wired just reads "not pressed". None = not used.
+# The three servos must sit on different RP2040 PWM slices (slice = (GP >> 1) & 7), so pairs like
+# GP0+GP1 are refused. The app's Calibration tab changes these; CFG:SAVE keeps them in config.json.
+PIN_ROLES = (("S1", "servo1"), ("S2", "servo2"), ("S3", "servo3"), ("LED", "led"),
+             ("B1", "stop1"), ("B2", "stop2"), ("B3", "stop3"), ("BS", "lever"),
+             ("BET", "bet"), ("MAXBET", "maxbet"), ("CASH", "cashout"), ("RST", "reset"), ("MOTOR", "motor"))
+DEFAULT_PINS = {
+    "servo1":   0,   # reel 1 MG90S signal (orange)       PWM slice 0
+    "servo2":   2,   # reel 2                             PWM slice 1
+    "servo3":   4,   # reel 3                             PWM slice 2
     "led":     15,   # LED strip DIN (through a 330 ohm resistor / level shifter)
-    "servo1":   0,   # reel 1 MG90S signal (orange)
-    "servo2":   1,   # reel 2
-    "servo3":   2,   # reel 3
-    "bet":      6,   # was START: insert play token / BET 1-3 (hold = pull lever)
     "stop1":    7,   # skill-stop buttons
     "stop2":    8,
     "stop3":    9,
-    "cashout": 10,   # was PAYOUT: cash-out / cancel bet
+    "lever":    3,   # spin lever / spin button
+    "bet":      6,   # insert play token / BET 1-3 (hold = pull lever)
+    "maxbet":   1,   # MAX BET button
+    "cashout": 10,   # cash-out / cancel bet
+    "reset":    5,   # door-key reset switch (hold 3 s = change odds level)
     "motor":   11,   # output: novelty hopper motor through a MOSFET/relay
-    "lever":    3,   # NEW: spin lever / knob microswitch
-    "maxbet":   4,   # NEW: MAX BET button
-    "reset":    5,   # NEW: door-key reset switch (hold 3 s = change odds level)
 }
-PINS_FILE = "pins.json"
-_PIN_DEFAULTS = dict(PINS)
-try:
-    with open(PINS_FILE) as _f:
-        for _k, _v in json.load(_f).items():
-            if _k in PINS:
-                PINS[_k] = _v
-except Exception:
-    pass
+RESERVED_PINS = (23, 24, 25)
+REQUIRED_PINS = ("servo1", "servo2", "servo3", "led")
+KEY_FOR = dict((n, k) for k, n in PIN_ROLES)
+NAME_FOR = dict(PIN_ROLES)
 
-LED_PIN = PINS["led"]
+
+def pwm_slice(gp):
+    return (gp >> 1) & 7
+
+
+def pin_error(p):
+    """None when the pin map is usable, else an ERR reason."""
+    for n in REQUIRED_PINS:
+        if p.get(n) is None:
+            return "MISSING_PIN:" + KEY_FOR[n]
+    seen = {}
+    for n, v in p.items():
+        if v is None:
+            continue
+        if not isinstance(v, int) or not 0 <= v <= 29:
+            return "BAD_PIN:" + KEY_FOR.get(n, n)
+        if v in RESERVED_PINS:
+            return "RESERVED_PIN:GP%d" % v
+        if v in seen:
+            return "DUPLICATE_PIN:GP%d" % v
+        seen[v] = n
+    slices = {}
+    for n in ("servo1", "servo2", "servo3"):
+        s = pwm_slice(p[n])
+        if s in slices:
+            return "PWM_SLICE_SHARED:%s,%s" % (KEY_FOR[slices[s]], KEY_FOR[n])
+        slices[s] = n
+    return None
+
+
+# ================================================================ SAVED CONFIG (config.json)
+CONFIG_FILE = "config.json"
+CONFIG_MAGIC = "PSLT"
+CONFIG_VERSION = 1
+MAX_LEDS = 300
+DEFAULT_LEDS = 200
+DEFAULT_BRI = 100          # LED brightness cap 0-255 (100 = ~40%), keeps a full-white frame inside the PSU budget
+CONTINUOUS_SPAN_US = 450   # 360 servos: full-speed pulse distance from the stop pulse
+
+
+def default_trims():
+    """[min, max, stop] pulse in us per reel. 360 servos: stop = standing still, max = full speed
+    (min with REEL_DIRECTION -1). 180 servos: min/max = 0/180 degrees."""
+    if SERVO_MODE == "continuous":
+        return [[1500 - CONTINUOUS_SPAN_US, 1500 + CONTINUOUS_SPAN_US, 1500] for _ in range(3)]
+    return [[500, 2500, 1500] for _ in range(3)]
+
+
+def default_config():
+    return {"led_count": DEFAULT_LEDS, "max_brightness": DEFAULT_BRI, "preset_id": "auto",
+            "servo_trims": default_trims(), "pin_map": dict(DEFAULT_PINS)}
+
+
+def trim_error(t):
+    if (not isinstance(t, list) or len(t) != 3 or not all(isinstance(v, int) for v in t)
+            or not 400 <= t[0] <= t[2] <= t[1] <= 2600 or t[0] == t[1]):
+        return "BAD_TRIM"
+    return None
+
+
+def _checksum(s):
+    n = 0
+    for b in s.encode():
+        n = (n * 31 + b) & 0xFFFFFFFF
+    return n
+
+
+def _legacy_config():
+    """Settings from the older leds.txt / pins.json files, used once when there is no config.json yet."""
+    old = {}
+    try:
+        with open("leds.txt") as f:
+            old["led_count"] = int(f.read().strip())
+    except Exception:
+        pass
+    try:
+        with open("pins.json") as f:
+            old["pin_map"] = json.load(f)
+    except Exception:
+        pass
+    return old
+
+
+def load_config():
+    """Saved config, or defaults when the file is missing or its magic / version / checksum is wrong."""
+    cfg = default_config()
+    try:
+        with open(CONFIG_FILE) as f:
+            d = json.load(f)
+        body = d["body"]
+        if d.get("magic") != CONFIG_MAGIC or d.get("version") != CONFIG_VERSION or d.get("sum") != _checksum(body):
+            raise ValueError("checksum")
+        saved = json.loads(body)
+    except OSError:
+        saved = _legacy_config()
+    except Exception:
+        print("CONFIG: saved settings unreadable, using defaults")
+        saved = {}
+    n = saved.get("led_count")
+    if isinstance(n, int) and 1 <= n <= MAX_LEDS:
+        cfg["led_count"] = n
+    b = saved.get("max_brightness")
+    if isinstance(b, int) and 0 <= b <= 255:
+        cfg["max_brightness"] = b
+    if isinstance(saved.get("preset_id"), str):
+        cfg["preset_id"] = saved["preset_id"]
+    t = saved.get("servo_trims")
+    if isinstance(t, list) and len(t) == 3 and not any(trim_error(x) for x in t):
+        cfg["servo_trims"] = t
+    p = saved.get("pin_map")
+    if isinstance(p, dict):
+        merged = dict(DEFAULT_PINS)
+        merged.update(dict((k, v) for k, v in p.items() if k in DEFAULT_PINS))
+        err = pin_error(merged)
+        if err:
+            print("CONFIG: saved pin map refused (%s), using the default pins" % err)
+        else:
+            cfg["pin_map"] = merged
+    return cfg
+
+
+def save_config():
+    """The only place that writes settings to flash (CFG:SAVE / CFG:RESET)."""
+    body = json.dumps(CFG)
+    with open(CONFIG_FILE + ".tmp", "w") as f:
+        json.dump({"magic": CONFIG_MAGIC, "version": CONFIG_VERSION, "sum": _checksum(body), "body": body}, f)
+    os.rename(CONFIG_FILE + ".tmp", CONFIG_FILE)
+    _dirty[0] = False
+
+
+CFG = load_config()
+_dirty = [False]           # live settings differ from what is saved in flash
+PINS = CFG["pin_map"]      # live pin map (internal names)
 SERVO_PINS = (PINS["servo1"], PINS["servo2"], PINS["servo3"])
-START_PIN = PINS["bet"]
-STOP_PINS = (PINS["stop1"], PINS["stop2"], PINS["stop3"])
-PAYOUT_BUTTON_PIN = PINS["cashout"]
-PAYOUT_OUT_PIN = PINS["motor"]
 
 # ---------------------------------------------------------------- CONFIG
-NUM_LEDS = 200           # LEDs on the strip. The app's "LED count" (or typing "leds 230") overrides this and
-                         # remembers it in leds.txt on the Pico, so you don't need to edit this line.
-MAX_LEDS = 1000
-COUNT_TEST = False       # at power-up, show an LED ruler for 20 s. (Or tap "Show ruler" in the app / type "ruler".)
-COUNT_MAX = 400          # the ruler drives this many LEDs so it can't come up short
-BRIGHTNESS = 0.15        # 0.0-1.0 global cap. 0.15 is safe on a phone charger; raise it (or use the app slider) with a 5V 4A+ supply.
+NUM_LEDS = CFG["led_count"]
+BRI = CFG["max_brightness"]
+COUNT_MAX = MAX_LEDS     # the LED ruler drives this many LEDs so it can't come up short
 FPS = 50
-VERSION = 4              # the app checks this with "ping" -> "HELLO picoslot 4"
-LEDS_FILE = "leds.txt"
-
-try:                     # LED count saved by the app
-    with open(LEDS_FILE) as _f:
-        NUM_LEDS = max(1, min(MAX_LEDS, int(_f.read().strip())))
-except Exception:
-    pass
 
 # Optional zones: name -> (first LED, count). Patterns use the whole strip,
 # but WIN/JACKPOT use "topper" for extra flash if you define it.
@@ -119,13 +240,13 @@ ZONES = {
 #   mode "edge":  fires once when the signal goes active (coin pulse, win pulse)
 #   mode "level": event while active, "<name>_end" when released (door switch)
 INPUTS = {
-    # Optional extra signals (button or optocoupler to G, active LOW). Free pins: GP3, GP4, GP5, GP13, GP14, GP16-GP22.
+    # Optional extra signals (button or optocoupler to G, active LOW). Free pins: GP12, GP13, GP14, GP16-GP22.
     # 13: ("coin", "edge"),     # coin switch
     # 14: ("door", "level"),    # cabinet door switch
 }
 DEBOUNCE_MS = 30
 
-# Optional UART from the Arduino Uno helper (Uno TX -> divider -> GP1).
+# Optional UART from the Arduino Uno helper (Uno TX -> divider -> GP21).
 USE_UART = False             # Uno helper not needed on the one-Pico build
 UART_ID, UART_TX, UART_RX, UART_BAUD = 1, 20, 21, 9600  # UART1, RX on GP21
 
@@ -138,8 +259,88 @@ BIGWIN_MS = 10_000
 JACKPOT_MS = 8_000             # payout / jackpot show length
 COIN_FLASH_MS = 700
 
-# ---------------------------------------------------------------- LED helpers
-np = neopixel.NeoPixel(machine.Pin(LED_PIN), NUM_LEDS)
+# ---------------------------------------------------------------- LED strip driver
+if rp2:
+    @rp2.asm_pio(sideset_init=rp2.PIO.OUT_LOW, out_shiftdir=rp2.PIO.SHIFT_LEFT, autopull=True, pull_thresh=24)
+    def _ws2812():
+        wrap_target()
+        label("bitloop")
+        out(x, 1).side(0)[2]
+        jmp(not_x, "do_zero").side(1)[1]
+        jmp("bitloop").side(1)[4]
+        label("do_zero")
+        nop().side(0)[4]
+        wrap()
+
+PIO0_TXF0 = 0x50200010     # PIO0 state machine 0 TX FIFO (same address on RP2040 and RP2350)
+DREQ_PIO0_TX0 = 0
+
+
+class Strip:
+    """WS2812 output. With rp2 PIO + DMA a frame is clocked out in the background while the loop keeps
+    polling buttons and serial (the servos run on hardware PWM and never wait on the LEDs). Firmware
+    without rp2.DMA feeds the PIO from the CPU; without PIO the stock neopixel driver is used."""
+
+    def __init__(self, pin):
+        self.pin = pin
+        self.sm = self.dma = self.np = None
+        if rp2:
+            try:
+                self.buf = array.array("I", [0] * MAX_LEDS)
+                self.sm = rp2.StateMachine(0, _ws2812, freq=8_000_000, sideset_base=Pin(pin))
+                self.sm.active(1)
+            except Exception:
+                self.sm = None
+        if self.sm:
+            try:
+                self.dma = rp2.DMA()
+                self.ctrl = self.dma.pack_ctrl(size=2, inc_write=False, treq_sel=DREQ_PIO0_TX0)
+            except Exception:
+                self.dma = None
+
+    def busy(self):
+        return self.dma is not None and self.dma.active()
+
+    def write(self, colors, k, count):
+        """Sends colors[0:count] scaled by k (0-1). Skips the frame if the last one is still going out."""
+        if self.busy():
+            return False
+        if self.sm is None:
+            if self.np is None or self.np.n != count:
+                self.np = neopixel.NeoPixel(Pin(self.pin), count)
+            for i in range(count):
+                c = colors[i]
+                self.np[i] = (int(c[0] * k), int(c[1] * k), int(c[2] * k))
+            self.np.write()
+            return True
+        a = self.buf
+        for i in range(count):
+            c = colors[i]
+            a[i] = (int(c[1] * k) << 24) | (int(c[0] * k) << 16) | (int(c[2] * k) << 8)
+        if self.dma:
+            self.dma.config(read=a, write=PIO0_TXF0, count=count, ctrl=self.ctrl, trigger=True)
+        else:
+            self.sm.put(memoryview(a)[:count])
+        return True
+
+    def wait(self):
+        while self.busy():
+            time.sleep_us(100)
+
+    def blank(self, count=MAX_LEDS):
+        self.wait()
+        self.write([(0, 0, 0)] * count, 1, count)
+
+    def close(self):
+        self.wait()
+        if self.dma:
+            self.dma.close()
+        if self.sm:
+            self.sm.active(0)
+        Pin(self.pin, Pin.IN)
+
+
+strip = None               # made by build_hw()
 buf = [(0, 0, 0)] * NUM_LEDS
 
 
@@ -174,11 +375,8 @@ def fade_all(k):
 
 
 def show():
-    b = BRIGHTNESS
-    for i in range(NUM_LEDS):
-        c = buf[i]
-        np[i] = (int(c[0] * b), int(c[1] * b), int(c[2] * b))
-    np.write()
+    """Sends the frame with the brightness cap applied."""
+    strip.write(buf, BRI / 255, NUM_LEDS)
 
 
 GOLD = (255, 170, 0)
@@ -622,19 +820,27 @@ def read_lines(src_read, pending):
     return out
 
 
-def set_leds(n, save=True):
-    """Change the LED count live (and remember it in leds.txt)."""
-    global NUM_LEDS, np, buf
+
+def set_leds(n):
+    """Change the LED count live (CFG:SAVE keeps it)."""
+    global NUM_LEDS, buf
     n = max(1, min(MAX_LEDS, n))
-    blank = neopixel.NeoPixel(machine.Pin(LED_PIN), max(n, NUM_LEDS, COUNT_MAX))
-    blank.write()                                   # all off, including LEDs past the new end
+    strip.blank()                                   # all off, including LEDs past the new end
     NUM_LEDS = n
     ZONES["all"] = (0, n)
-    np = neopixel.NeoPixel(machine.Pin(LED_PIN), n)
     buf = [(0, 0, 0)] * n
-    if save:
-        with open(LEDS_FILE, "w") as f:
-            f.write(str(n))
+    if CFG["led_count"] != n:
+        CFG["led_count"] = n
+        _dirty[0] = True
+
+
+def set_bri(v):
+    """Brightness cap 0-255 (CFG:SAVE keeps it)."""
+    global BRI
+    BRI = max(0, min(255, int(v)))
+    if CFG["max_brightness"] != BRI:
+        CFG["max_brightness"] = BRI
+        _dirty[0] = True
 
 
 _ruler_until = [None]
@@ -651,70 +857,33 @@ def ruler_on(ms=30_000):
 def ruler_off():
     if _ruler_until[0] is not None:
         _ruler_until[0] = None
-        neopixel.NeoPixel(machine.Pin(LED_PIN), COUNT_MAX).write()
+        strip.blank()
         print("RULER off")
 
 
 def draw_ruler():
-    ruler = neopixel.NeoPixel(machine.Pin(LED_PIN), COUNT_MAX)
+    cols = []
     for i in range(COUNT_MAX):
         n = i + 1
         if n % 100 == 0:
-            ruler[i] = (0, 60, 0)
+            cols.append((0, 60, 0))
         elif n % 50 == 0:
-            ruler[i] = (0, 0, 60)
+            cols.append((0, 0, 60))
         elif n % 10 == 0:
-            ruler[i] = (60, 0, 0)
+            cols.append((60, 0, 0))
         else:
-            ruler[i] = (6, 6, 6)
-    ruler.write()
-
-
-def count_test():
-    """LED ruler: dim white, every 10th red, every 50th blue, number 100/200 green.
-    The last lit LED is the strip's real length. Count the red ones (tens) and add the rest."""
-    ruler = neopixel.NeoPixel(machine.Pin(LED_PIN), COUNT_MAX)
-    for i in range(COUNT_MAX):
-        n = i + 1
-        if n % 100 == 0:
-            ruler[i] = (0, 60, 0)
-        elif n % 50 == 0:
-            ruler[i] = (0, 0, 60)
-        elif n % 10 == 0:
-            ruler[i] = (60, 0, 0)
-        else:
-            ruler[i] = (6, 6, 6)
-    ruler.write()
-    print("COUNT TEST: LED 10, 20, 30... red, 50/150/250 blue, 100/200 green. "
-          "The last lit LED is your count. Set NUM_LEDS, then COUNT_TEST = False.")
-    time.sleep_ms(20_000)
-    for i in range(COUNT_MAX):
-        ruler[i] = (0, 0, 0)
-    ruler.write()
+            cols.append((6, 6, 6))
+    strip.wait()
+    strip.write(cols, 1, COUNT_MAX)
 
 
 
 # ================================================================= REELS
-# ---------------------------------------------------------------------------
-# SETTINGS  (this is the only part you should need to change)
-# ---------------------------------------------------------------------------
+# Pulse trims (min / max / stop per reel) are in config.json and tuned from the app's Calibration tab
+# (CFG:TRIM, JOG). SERVO_MODE and REEL_DIRECTION are at the top of the file.
 
-# "continuous" = 360 degree MG90S (spins forever, no position control)
-# "positional" = normal 180 degree MG90S (moves to an angle and holds it)
-SERVO_MODE = "continuous"
-
-# (servo and button pins are in the PIN MAP at the top)
-
-# --- continuous (360) servos ---
-# Pulse width in microseconds where the servo stands still. Nominally 1500,
-# but every cheap 360 servo is a little different. If a reel creeps when it
-# should be stopped, nudge its value up or down by 5-10 until it stays still.
-NEUTRAL_US = [1500, 1500, 1500]
-# How far from neutral to drive at 100% speed. Around 400-500 is full speed for most
-# 360 servos. Use a negative number to spin the other way.
-SPIN_OFFSET_US = 450
 # Speed in percent (1-100), changed live by the app's slider or by typing "speed 60".
-# Cheap 360 servos only change speed close to neutral and are flat-out by about 200-250 us,
+# Cheap 360 servos only change speed close to the stop pulse and are flat-out by about 200-250 us,
 # so the percent is mapped on a curve: 50% is a clearly slower reel, not nearly full speed.
 SPEED_PCT = 100
 SLOWEST_US = 35                 # pulse offset at 1%: just above the servo's dead band
@@ -732,19 +901,18 @@ BOUNCE_MS = 60                  # short reverse "brake" kick as the reel lands
 # Six symbols spread over 0-150 degrees = one symbol every 30 degrees.
 SYMBOL_ANGLES = (0, 30, 60, 90, 120, 150)
 STEP_MS = 90                    # time on each symbol while spinning (smaller = faster)
-MIN_US, MAX_US = 500, 2500      # pulse for 0 and 180 degrees (MG90S typical)
 
 # --- just-for-fun payout -------------------------------------------------
-# A novelty celebration only: no money, credits or odds. It fires when the
-# PAYOUT button is pressed, or (positional mode) when all three reels stop on
-# the same symbol. It wiggles the reels, can tell the lights Pico to play its
-# jackpot show, and can switch on a small motor (candy / token dispenser).
+# A novelty celebration only: no money. It fires on CASH OUT, the PAYOUT command, or (positional
+# mode, DIAG) when all three reels stop on the same symbol. It wiggles the reels, plays the jackpot
+# show and can switch on a small motor (candy / token dispenser) on the MOTOR pin.
 PAYOUT_ENABLED = True
 PAYOUT_ON_LINE_UP = True        # pay out when all reels land on the same symbol (positional mode only)
-PAYOUT_OUT_MS = 1500            # how long that output stays on
+PAYOUT_OUT_MS = 1500            # how long the motor output stays on
 LIGHTS_SIGNAL_PIN = None        # one-Pico build: the lights are told directly, no wire needed
 LIGHTS_SIGNAL_MS = 300          # pulled LOW this long to trigger the lights
 PAYOUT_WIGGLE = True            # reels do a little happy dance
+WIGGLE_STEP_MS = 150
 
 LOOP_MS = 5
 
@@ -753,10 +921,12 @@ LOOP_MS = 5
 
 class Button:
     """Button wired from a GPIO to GND, using the Pico's internal pull-up.
-    pressed() returns True once per press (debounced)."""
+    pressed() returns True once per press (debounced). In DIAG mode every debounced change is
+    reported as EVT:BTN:<id>:<1 pressed | 0 released>."""
 
-    def __init__(self, pin_no):
+    def __init__(self, pin_no, evt=None):
         self.pin = Pin(pin_no, Pin.IN, Pin.PULL_UP) if pin_no is not None else None
+        self.evt = evt
         self.stable = self.pin.value() if self.pin else 1
         self.last_raw = self.stable
         self.changed_at = time.ticks_ms()
@@ -776,6 +946,8 @@ class Button:
             self.stable = raw
             self.down_at = now if raw == 0 else None
             self.hold_fired = False
+            if self.evt and _mode_now[0] == "app":
+                print("EVT:BTN:%s:%d" % (self.evt, 1 if raw == 0 else 0))
             return raw == 0          # 0 = pressed (pulled to GND)
         return False
 
@@ -789,39 +961,52 @@ class Button:
 
 class Servo:
     def __init__(self, pin_no):
+        self.pin_no = pin_no
         self.pwm = PWM(Pin(pin_no))
         self.pwm.freq(50)            # standard servo frame: 20 ms
 
     def pulse_us(self, us):
         self.pwm.duty_ns(int(us * 1000))
 
-    def angle(self, deg):
-        deg = max(0, min(180, deg))
-        self.pulse_us(MIN_US + (MAX_US - MIN_US) * deg / 180)
-
     def off(self):
         self.pwm.duty_ns(0)          # no pulse = servo goes limp
+
+    def release(self):
+        self.pwm.deinit()
+        Pin(self.pin_no, Pin.IN)
 
 
 class ContinuousReel:
     """360 degree servo with a slot-machine feel: wind-up, spin-up, spin,
-    slow-down, bounce. Speed is a pulse offset from the neutral (stopped) pulse."""
+    slow-down, bounce. Speed is a pulse offset from the reel's stop pulse."""
 
     def __init__(self, index):
         self.index = index
         self.servo = Servo(SERVO_PINS[index])
-        self.neutral = NEUTRAL_US[index]
-        self.set_speed(speed_offset(SPEED_PCT))
         self.spinning = False
         self.started_at = None
         self.stopping_since = None
-        self.servo.pulse_us(self.neutral)
+        self.apply_trim()
 
-    def set_speed(self, offset):
+    def apply_trim(self):
+        self.lo, self.hi, self.neutral = CFG["servo_trims"][self.index]
+        self.set_speed(SPEED_PCT)
+        if not self.busy():
+            self.servo.pulse_us(self.neutral)
+
+    def busy(self):
+        return self.spinning or self.stopping_since is not None
+
+    def set_speed(self, pct):
+        full = (self.hi if REEL_DIRECTION >= 0 else self.lo) - self.neutral
+        off = speed_offset(pct, full)
         # the per-reel variation shrinks with the speed so a slow reel never lands in the dead band
-        vary = SPEED_VARIATION_US[self.index] * abs(offset) // max(1, abs(SPIN_OFFSET_US))
-        self.spin_us = self.neutral + offset + vary
-        self.sign = 1 if offset >= 0 else -1
+        vary = SPEED_VARIATION_US[self.index] * abs(off) // max(1, abs(full))
+        self.spin_us = self.neutral + off + vary
+        self.sign = 1 if full >= 0 else -1
+
+    def out(self, us):
+        self.servo.pulse_us(max(self.lo, min(self.hi, us)))
 
     def start(self):
         if self.spinning:
@@ -846,27 +1031,27 @@ class ContinuousReel:
         if self.spinning and self.started_at is not None:
             t = time.ticks_diff(now, self.started_at)
             if t < WINDUP_MS:
-                self.servo.pulse_us(self.neutral - self.sign * 120)   # little kick backwards
+                self.out(self.neutral - self.sign * 120)                # little kick backwards
                 return
             if t < WINDUP_MS + SPINUP_MS:
                 k = (t - WINDUP_MS) / SPINUP_MS                       # 0 -> 1
-                self.servo.pulse_us(self.neutral + full * k)
+                self.out(self.neutral + full * k)
                 return
             else:
                 self.started_at = None                                # at full speed
         if self.spinning:
-            self.servo.pulse_us(self.spin_us)                         # every loop, so speed changes apply at once
+            self.out(self.spin_us)                                    # every loop, so speed changes apply at once
             return
         if self.stopping_since is None:
             return
         t = time.ticks_diff(now, self.stopping_since)
         if t < SLOWDOWN_MS:
             k = 1 - t / SLOWDOWN_MS                                   # 1 -> 0
-            self.servo.pulse_us(self.neutral + full * k * k)          # eases off fast, then settles
+            self.out(self.neutral + full * k * k)                     # eases off fast, then settles
         elif t < SLOWDOWN_MS + BOUNCE_MS:
-            self.servo.pulse_us(self.neutral - self.sign * 100)       # bounce back as it lands
+            self.out(self.neutral - self.sign * 100)                  # bounce back as it lands
         else:
-            self.servo.pulse_us(self.neutral)
+            self.out(self.neutral)
             self.stopping_since = None
 
 
@@ -874,12 +1059,28 @@ class PositionalReel:
     """180 degree servo: steps through symbol angles, stops on one of them."""
 
     def __init__(self, index):
+        self.index = index
         self.servo = Servo(SERVO_PINS[index])
         self.symbol = 0
         self.spinning = False
         self.last_step = time.ticks_ms()
         self.direction = 1
-        self.servo.angle(SYMBOL_ANGLES[self.symbol])
+        self.apply_trim()
+
+    def apply_trim(self):
+        self.lo, self.hi, self.neutral = CFG["servo_trims"][self.index]
+        if not self.spinning:
+            self.goto(SYMBOL_ANGLES[self.symbol])
+
+    def busy(self):
+        return self.spinning
+
+    def goto(self, deg):
+        deg = max(0, min(180, deg))
+        self.servo.pulse_us(self.lo + (self.hi - self.lo) * deg / 180)
+
+    def out(self, us):
+        self.servo.pulse_us(max(self.lo, min(self.hi, us)))
 
     def start(self):
         if self.spinning:
@@ -908,18 +1109,21 @@ class PositionalReel:
             self.direction = -self.direction
             nxt = self.symbol + self.direction
         self.symbol = nxt
-        self.servo.angle(SYMBOL_ANGLES[self.symbol])
+        self.goto(SYMBOL_ANGLES[self.symbol])
 
 
 class Payout:
-    """Just-for-fun payout: wiggle, lights signal and an optional motor pulse."""
+    """Just-for-fun payout: wiggle, lights and an optional motor pulse. Nothing in here waits:
+    the wiggle runs a step at a time from update(), so buttons and serial keep working."""
 
     def __init__(self, reels):
         self.reels = reels
-        self.out = Pin(PAYOUT_OUT_PIN, Pin.OUT, value=0) if PAYOUT_OUT_PIN is not None else None
+        self.out_pin = PINS["motor"]
+        self.out = Pin(self.out_pin, Pin.OUT, value=0) if self.out_pin is not None else None
         self.signal = Pin(LIGHTS_SIGNAL_PIN, Pin.OUT, value=1) if LIGHTS_SIGNAL_PIN is not None else None
         self.out_until = None
         self.signal_until = None
+        self.wiggle_at = None
 
     def fire(self, reason):
         print("PAYOUT!", reason)
@@ -932,27 +1136,27 @@ class Payout:
             self.out.value(1)
             self.out_until = time.ticks_add(now, PAYOUT_OUT_MS)
         if PAYOUT_WIGGLE:
-            self.wiggle()
+            self.wiggle_at = now
 
-    def wiggle(self):
-        # About 1 second. Positional reels nod around their symbol;
-        # continuous reels rock back and forth and end at neutral.
-        for n in range(6):
-            for r in self.reels:
-                if isinstance(r, PositionalReel):
-                    base = SYMBOL_ANGLES[r.symbol]
-                    r.servo.angle(base + (10 if n % 2 == 0 else -10))
-                else:
-                    r.servo.pulse_us(r.neutral + (120 if n % 2 == 0 else -120))
-            pause(150)
+    def wiggle(self, now):
+        # About 1 second. Positional reels nod around their symbol; continuous reels rock back and
+        # forth and end at their stop pulse. A reel that is spinning is left alone.
+        step = time.ticks_diff(now, self.wiggle_at) // WIGGLE_STEP_MS
         for r in self.reels:
+            if r.busy():
+                continue
             if isinstance(r, PositionalReel):
-                r.servo.angle(SYMBOL_ANGLES[r.symbol])
+                base = SYMBOL_ANGLES[r.symbol]
+                r.goto(base if step >= 6 else base + (10 if step % 2 == 0 else -10))
             else:
-                r.servo.pulse_us(r.neutral)
+                r.out(r.neutral if step >= 6 else r.neutral + (120 if step % 2 == 0 else -120))
+        if step >= 6:
+            self.wiggle_at = None
 
     def update(self):
         now = time.ticks_ms()
+        if self.wiggle_at is not None:
+            self.wiggle(now)
         if self.signal_until is not None and time.ticks_diff(now, self.signal_until) >= 0:
             self.signal.value(1)
             self.signal_until = None
@@ -960,7 +1164,10 @@ class Payout:
             self.out.value(0)
             self.out_until = None
 
-
+    def release(self):
+        if self.out:
+            self.out.value(0)
+            Pin(self.out_pin, Pin.IN)
 
 
 # ================================================================= PACHISLO (stand-alone game)
@@ -968,8 +1175,8 @@ class Payout:
 # Like the real thing, the result is drawn the moment the lever is pulled, and the reels
 # (positional servos) "slip" onto it when you press STOP. 360 servos can't show a symbol,
 # so there the lights tell you the result. Credits are play tokens only: no money.
-MODE = "auto"              # "auto" = pachislo whenever the app has been quiet APP_TIMEOUT_MS
-APP_TIMEOUT_MS = 8_000     # the app sends "hb" every 3 s while it is connected
+MODE = "standalone"        # power-up mode; MODE:DIAG hands the reels to the app (see switch_mode)
+APP_TIMEOUT_MS = 8_000     # DIAG falls back to STANDALONE after this much serial silence (the app polls every 3 s)
 MAX_BET = 3
 CREDIT_MAX = 50            # like a real credit meter; anything over goes to the "hopper"
 FREE_TOKENS = True         # BET with an empty meter drops in a free play token
@@ -1077,7 +1284,7 @@ class Pachislo:
             return
         if isinstance(r, PositionalReel):            # reel "slips" onto the drawn symbol
             r.symbol = self.targets[i]
-            r.servo.angle(SYMBOL_ANGLES[r.symbol])
+            r.goto(SYMBOL_ANGLES[r.symbol])
         _flash_at[0] = time.ticks_ms()
         left = sum(1 for x in self.reels if x.spinning)
         print("STOP reel", i + 1)
@@ -1231,14 +1438,30 @@ def preset_cmd(args):
     return None
 
 
+
 def pins_line():
-    return "PINS " + " ".join("%s=%s" % (k, "none" if v is None else v) for k, v in PINS.items())
+    return "PINS " + " ".join("%s=%s" % (n, "none" if PINS.get(n) is None else PINS[n]) for _, n in PIN_ROLES)
+
+
+def apply_pins(new):
+    """Checks a full pin map and switches every pin over live. Returns an ERR reason or None."""
+    err = pin_error(new)
+    if err:
+        return err
+    if any(r.busy() for r in REELS):
+        return "REELS_BUSY"
+    if new != PINS:
+        PINS.clear()
+        PINS.update(new)
+        _dirty[0] = True
+        build_hw()
+    return None
 
 
 def pinmap_cmd(args):
-    """'pinmap default' or 'pinmap name=gp ...': checks, saves pins.json and restarts. Error text or None."""
+    """Older 'pinmap default' or 'pinmap name=gp ...': checks, applies and saves. Error text or None."""
     if args == ["default"]:
-        new = dict(_PIN_DEFAULTS)
+        new = dict(DEFAULT_PINS)
     else:
         new = dict(PINS)
         for a in args:
@@ -1249,23 +1472,14 @@ def pinmap_cmd(args):
                 new[k] = None
                 continue
             try:
-                v = int(v)
+                new[k] = int(v)
             except ValueError:
                 return "%s needs a GP number or none" % k
-            if not 0 <= v <= 29 or v in (23, 24, 25):
-                return "GP%d can't be used (0-29, not 23-25)" % v
-            new[k] = v
-    for k in ("led", "servo1", "servo2", "servo3"):
-        if new[k] is None:
-            return k + " must have a pin"
-    used = [v for v in new.values() if v is not None]
-    if len(used) != len(set(used)):
-        return "two things share one pin"
-    with open(PINS_FILE, "w") as f:
-        json.dump(new, f)
-    PINS.update(new)
+    err = apply_pins(new)
+    if err:
+        return err.lower()
+    save_config()
     print(pins_line())
-    print("Pin map saved. Restarting...")
     return None
 
 
@@ -1275,10 +1489,13 @@ SHOWS = {"rainbow": p_rainbow, "marquee": p_marquee, "comet": p_comet,
          "strobe": p_winstrobe, "jackpot": p_bonusjackpot, "reels": p_spin, "bonus": p_bonusgame}
 REEL_FLASH_MS = 150             # white flash when a reel stops
 DEFAULT_PLAYLIST = list(ATTRACT_PLAYLIST)
+TEST_MS = 60_000                # LED:TEST runs this long unless another show or test is picked
+TEST_COLORS = {"RED": (255, 0, 0), "GREEN": (0, 255, 0), "BLUE": (0, 0, 255), "OFF": (0, 0, 0)}
 
 _show = None
 _flash_at = [None]
 _last_frame = [0]
+_test = [None, 0]               # LED:TEST kind and start time
 
 
 def lights_event(name):
@@ -1286,8 +1503,39 @@ def lights_event(name):
         _show.event(name, time.ticks_ms())
 
 
+def set_show(name):
+    """Attract show: a built-in name, "auto" (the playlist) or a saved custom preset. False if unknown."""
+    _try[0] = PRESETS.get(name)
+    if name == "auto":
+        ATTRACT_PLAYLIST[:] = DEFAULT_PLAYLIST
+    elif name in SHOWS:
+        ATTRACT_PLAYLIST[:] = [SHOWS[name]]
+    elif not _try[0]:
+        return False
+    _test[0] = None
+    if CFG["preset_id"] != name:
+        CFG["preset_id"] = name
+        _dirty[0] = True
+    _show.attract_idx = 0
+    lights_event("attract")
+    return True
+
+
+def draw_test(now):
+    t = time.ticks_diff(now, _test[1])
+    if t > TEST_MS:
+        _test[0] = None
+        return False
+    if _test[0] == "WALK":
+        fill((0, 0, 0))
+        buf[(t // 30) % NUM_LEDS] = WHITE
+    else:
+        fill(TEST_COLORS[_test[0]])
+    return True
+
+
 def draw_frame(force=False):
-    """Draws one LED frame if it's due (FPS). Called from the main loop and during the wiggle."""
+    """Draws one LED frame if it's due (FPS). Called from the main loop."""
     now = time.ticks_ms()
     if _ruler_until[0] is not None:                 # ruler showing: leave the strip alone
         if time.ticks_diff(now, _ruler_until[0]) < 0:
@@ -1296,6 +1544,9 @@ def draw_frame(force=False):
     if not force and time.ticks_diff(now, _last_frame[0]) < 1000 // FPS:
         return
     _last_frame[0] = now
+    if _test[0] and draw_test(now):
+        show()
+        return
     _show.update(now)
     _show.draw(now)
     if _flash_at[0] is not None:
@@ -1311,20 +1562,13 @@ def draw_frame(force=False):
     show()
 
 
-def pause(ms):
-    """Sleep without freezing the lights."""
-    end = time.ticks_add(time.ticks_ms(), ms)
-    while time.ticks_diff(end, time.ticks_ms()) > 0:
-        draw_frame()
-        time.sleep_ms(LOOP_MS)
-
-
-def speed_offset(pct):
-    """Speed percent (1-100) -> pulse offset from neutral for 360 servos, on a curve (see SPEED_PCT)."""
+def speed_offset(pct, full):
+    """Speed percent (1-100) -> pulse offset from the stop pulse for 360 servos, on a curve (see SPEED_PCT).
+    full = the offset at 100% (its sign is the direction)."""
     k = max(1, min(100, pct)) / 100
-    full = abs(SPIN_OFFSET_US)
-    off = SLOWEST_US + (full - SLOWEST_US) * k * k
-    return int(off if SPIN_OFFSET_US >= 0 else -off)
+    span = abs(full)
+    off = SLOWEST_US + (span - SLOWEST_US) * k * k
+    return int(off if full >= 0 else -off)
 
 
 def set_speed(pct, reels):
@@ -1332,7 +1576,7 @@ def set_speed(pct, reels):
     SPEED_PCT = max(1, min(100, pct))
     for r in reels:
         if isinstance(r, ContinuousReel):
-            r.set_speed(speed_offset(SPEED_PCT))
+            r.set_speed(SPEED_PCT)
     # positional servos: 100% = 40 ms per symbol, 1% = 300 ms
     STEP_MS = int(300 - 260 * (SPEED_PCT - 1) / 99)
 
@@ -1341,6 +1585,256 @@ def report(reels):
     print("REELS %d %d %d SPEED %d" % (tuple(1 if r.spinning else 0 for r in reels) + (SPEED_PCT,)))
 
 
+# ---------------------------------------------------------------- hardware, built from the live pin map
+REELS = []                         # the three reels (same list object for the whole run)
+BTN = {}                           # internal pin name -> Button
+PAY = [None]                       # Payout
+_mode_now = ["pachislo"]           # "pachislo" (STANDALONE) or "app" (DIAG) right now
+_app_seen = [0]                    # last time a line arrived over USB
+_round = [False]                   # DIAG: a spin round is in progress
+_uptime = [0, 0]                   # ms since power-up, last tick
+
+
+def build_hw():
+    """(Re)creates everything that uses a pin: LED strip, servos, buttons, payout output."""
+    global strip, SERVO_PINS
+    for r in REELS:
+        r.servo.release()
+    if PAY[0]:
+        PAY[0].release()
+    if strip:
+        strip.close()
+    SERVO_PINS = (PINS["servo1"], PINS["servo2"], PINS["servo3"])
+    strip = Strip(PINS["led"])
+    Reel = ContinuousReel if SERVO_MODE == "continuous" else PositionalReel
+    REELS[:] = [Reel(i) for i in range(3)]
+    BTN.clear()
+    for key, name in PIN_ROLES:
+        if name not in ("servo1", "servo2", "servo3", "led", "motor"):
+            BTN[name] = Button(PINS[name], key)
+    PAY[0] = Payout(REELS) if PAYOUT_ENABLED else None
+    if _game:
+        _game.payout = PAY[0]
+
+
+def outputs_off():
+    """Reels to their stop pulse and then limp, motor off, LEDs dark."""
+    for r in REELS:
+        r.spinning = False
+        r.out(r.neutral)
+    time.sleep_ms(100)
+    for r in REELS:
+        r.servo.off()
+    if PAY[0] and PAY[0].out:
+        PAY[0].out.value(0)
+    strip.blank()
+    strip.wait()
+
+
+def start_reels(i=None):
+    """i = reel index 0-2, or None for every reel that is stopped."""
+    started = [n for n in (range(3) if i is None else (i,)) if REELS[n].start()]
+    if not started:
+        return
+    print("SPIN reel", " ".join(str(n + 1) for n in started))
+    if not _round[0]:
+        lights_event("spin")
+    _round[0] = True
+
+
+def stop_reels(i=None):
+    """i = reel index 0-2, or None for all spinning reels."""
+    stopped = [n for n in (range(3) if i is None else (i,)) if REELS[n].stop()]
+    if not stopped:
+        return
+    print("STOP reel", " ".join(str(n + 1) for n in stopped))
+    _flash_at[0] = time.ticks_ms()
+
+
+def switch_mode(now):
+    """MODE standalone/pachislo = the game; diag = app control, back to standalone after APP_TIMEOUT_MS of
+    serial silence; app = app control until told otherwise; auto = app control while lines keep arriving."""
+    global MODE
+    quiet = time.ticks_diff(now, _app_seen[0]) > APP_TIMEOUT_MS
+    if MODE == "diag" and quiet:
+        MODE = "standalone"
+        print("EVT:MODE:STANDALONE")
+    want = "app" if MODE == "app" or (MODE in ("diag", "auto") and not quiet) else "pachislo"
+    if want == _mode_now[0]:
+        return
+    _mode_now[0] = want
+    for r in REELS:                                # a half-played round never carries over
+        r.stop()
+    _round[0] = False
+    if _game.state == "spin":
+        _game.credits += _game.bet                 # refund the bet
+        _game.bet = 0
+    print("MODE", want)
+    if want == "pachislo":
+        _game._wait()
+    else:
+        _game.state = "ready" if _game.credits else "attract"
+        lights_event("idle")
+        _game.report()
+
+
+# ---------------------------------------------------------------- service protocol
+class ProtoError(Exception):
+    pass
+
+
+def _reel_arg(s, allow_all=True):
+    s = s.strip().upper()
+    if s == "ALL" and allow_all:
+        return None
+    if s in ("1", "2", "3"):
+        return int(s) - 1
+    raise ProtoError("BAD_REEL")
+
+
+def state_line():
+    pins = ",".join(str(-1 if PINS.get(n) is None else PINS[n]) for _, n in PIN_ROLES)
+    trims = ",".join(str(v) for t in CFG["servo_trims"] for v in t)
+    return "STATE:MODE=%s,LEDS=%d,BRI=%d,PRESET=%s,PINS=%s,TRIMS=%s,UPTIME=%d,DIRTY=%d,SERVO=%s" % (
+        "DIAG" if _mode_now[0] == "app" else "STANDALONE", NUM_LEDS, BRI, CFG["preset_id"], pins, trims,
+        _uptime[0] // 1000, 1 if _dirty[0] else 0, "CONT" if SERVO_MODE == "continuous" else "POS")
+
+
+def protocol(line):
+    """One upper-case protocol line -> prints exactly one OK:/ERR:/PONG:/STATE: reply."""
+    parts = line.split(":")
+    head = parts[0].strip().upper()
+    sub = parts[1].strip().upper() if len(parts) > 1 else ""
+    try:
+        reply = _protocol(head, sub, parts)
+    except ProtoError as e:
+        reply = "ERR:" + e.args[0]
+    except (ValueError, IndexError):
+        reply = "ERR:BAD_ARGS"
+    print(reply)
+
+
+def _protocol(head, sub, parts):
+    global MODE
+    game = _game if _mode_now[0] == "pachislo" else None
+    if head == "PING":
+        return "PONG:FW=" + FW_VERSION
+    if head == "GET" and sub == "STATE":
+        return state_line()
+    if head == "MODE":
+        if sub == "STANDALONE":
+            MODE = "standalone"
+        elif sub == "DIAG":
+            MODE = "diag"
+        else:
+            raise ProtoError("BAD_MODE")
+        switch_mode(_app_seen[0])
+        return "OK:MODE=" + sub
+    if head in ("SPIN", "STOP"):
+        i = _reel_arg(sub)
+        if game:                                   # STANDALONE: the app's buttons play the game
+            if head == "SPIN":
+                if not game.bet and not game.bonus_left:
+                    game.add_bet(1)
+                game.lever()
+            else:
+                for n in (range(3) if i is None else (i,)):
+                    game.stop(n)
+        elif head == "SPIN":
+            start_reels(i)
+        else:
+            stop_reels(i)
+        return "OK:%s:%s" % (head, sub)
+    if head == "JOG":
+        i = _reel_arg(sub, False)
+        r = REELS[i]
+        if r.busy():
+            raise ProtoError("REEL_BUSY")
+        t = CFG["servo_trims"][i]
+        t[2] = max(t[0], min(t[1], t[2] + int(parts[2])))
+        _dirty[0] = True
+        r.apply_trim()
+        r.out(t[2])                                # hold the new stop pulse so creep can be seen
+        return "OK:JOG:%d:%d" % (i + 1, t[2])
+    if head == "LED":
+        arg = parts[2].strip()
+        if sub == "PRESET":
+            if not set_show(arg.lower()):
+                raise ProtoError("UNKNOWN_PRESET")
+            return "OK:PRESET=" + arg.lower()
+        if sub == "BRI":
+            v = int(arg)
+            if not 0 <= v <= 255:
+                raise ProtoError("BAD_BRI")
+            set_bri(v)
+            return "OK:BRI=%d" % v
+        if sub == "TEST":
+            k = arg.upper()
+            if k != "WALK" and k not in TEST_COLORS:
+                raise ProtoError("BAD_TEST")
+            ruler_off()
+            _test[0], _test[1] = k, time.ticks_ms()
+            return "OK:TEST=" + k
+        raise ProtoError("UNKNOWN_CMD")
+    if head == "CFG":
+        if sub == "LEDS":
+            n = int(parts[2])
+            if not 1 <= n <= MAX_LEDS:
+                raise ProtoError("BAD_LED_COUNT")
+            ruler_off()
+            set_leds(n)
+            return "OK:LEDS=%d" % n
+        if sub == "PINS":
+            new = dict(PINS)
+            for item in parts[2].split(","):
+                k, _, v = item.partition("=")
+                k, v = k.strip().upper(), v.strip().upper()
+                name = NAME_FOR.get(k)
+                if name is None:
+                    raise ProtoError("UNKNOWN_PIN:" + k)
+                new[name] = None if v in ("-1", "NONE", "") else int(v[2:] if v.startswith("GP") else v)
+            err = apply_pins(new)
+            if err:
+                raise ProtoError(err)
+            return "OK:PINS"
+        if sub == "TRIM":
+            i = _reel_arg(parts[2], False)
+            t = [int(v) for v in parts[3].split(",")]
+            if trim_error(t):
+                raise ProtoError("BAD_TRIM")
+            if REELS[i].busy():
+                raise ProtoError("REEL_BUSY")
+            CFG["servo_trims"][i] = t
+            _dirty[0] = True
+            REELS[i].apply_trim()
+            return "OK:TRIM:%d" % (i + 1)
+        if sub == "SAVE":
+            save_config()
+            return "OK:SAVED"
+        if sub == "RESET":
+            if any(r.busy() for r in REELS):
+                raise ProtoError("REELS_BUSY")
+            d = default_config()
+            CFG["servo_trims"] = d["servo_trims"]
+            set_bri(d["max_brightness"])
+            ruler_off()
+            set_leds(d["led_count"])
+            set_show(d["preset_id"])
+            apply_pins(d["pin_map"])
+            for r in REELS:
+                r.apply_trim()
+            save_config()
+            return "OK:RESET"
+        raise ProtoError("UNKNOWN_CMD")
+    if head == "SYS" and sub == "BOOTSEL":
+        print("OK:REBOOTING_BOOTSEL")
+        time.sleep_ms(200)                         # let the reply reach the phone before USB goes away
+        outputs_off()
+        machine.bootloader()
+    raise ProtoError("UNKNOWN_CMD")
+
+
+# ---------------------------------------------------------------- older lowercase commands
 def command(word, reels, start, stop, payout):
     parts = word.split()
     if not parts:
@@ -1386,21 +1880,17 @@ def command(word, reels, start, stop, payout):
             if not err:
                 lights_event("odds")
         elif cmd == "mode" and arg:
-            if arg in ("auto", "app", "pachislo"):
+            if arg in ("auto", "app", "pachislo", "standalone", "diag"):
                 MODE = arg
             else:
-                err = "mode is auto, app or pachislo"
+                err = "mode is standalone, diag, auto, app or pachislo"
         _game.report()
     elif cmd in ("bet", "maxbet", "cashout"):
-        err = "%s works in pachislo mode (\"mode pachislo\")" % cmd
+        err = "%s works in standalone mode (\"mode standalone\")" % cmd
     elif cmd == "pins":
         print(pins_line())
     elif cmd == "pinmap":
         err = pinmap_cmd(parts[1:])
-        if not err:
-            print("ok", word)
-            time.sleep_ms(200)
-            machine.soft_reset()
     elif cmd == "preset":
         try:
             err = preset_cmd(parts[1:])
@@ -1417,16 +1907,9 @@ def command(word, reels, start, stop, payout):
     elif cmd == "status":
         pass                         # REELS line below
     elif cmd == "show" and arg:
-        _try[0] = PRESETS.get(arg)
-        if arg == "auto":
-            ATTRACT_PLAYLIST[:] = DEFAULT_PLAYLIST
-        elif arg in SHOWS:
-            ATTRACT_PLAYLIST[:] = [SHOWS[arg]]
-        elif not _try[0]:
+        if not set_show(arg):
             print("error shows are:", " ".join(SHOWS), "auto", " ".join(PRESETS))
             return
-        _show.attract_idx = 0
-        lights_event("attract")
     elif cmd == "speed" and arg:
         try:
             v = int(float(arg))
@@ -1434,7 +1917,7 @@ def command(word, reels, start, stop, payout):
             print("error speed takes a percent, e.g. speed 60")
             return
         if v > 100:                  # old style: a pulse offset in us (e.g. "speed 450")
-            v = int(100 * max(0, (v - SLOWEST_US) / max(1, abs(SPIN_OFFSET_US) - SLOWEST_US)) ** 0.5)
+            v = int(100 * max(0, (v - SLOWEST_US) / max(1, CONTINUOUS_SPAN_US - SLOWEST_US)) ** 0.5)
         set_speed(v, reels)
     elif cmd == "leds" and arg:
         try:
@@ -1444,6 +1927,7 @@ def command(word, reels, start, stop, payout):
             return
         ruler_off()
         set_leds(n)
+        save_config()
         print("LEDS %d" % NUM_LEDS)
     elif cmd == "ruler":
         if arg == "off":
@@ -1451,9 +1935,8 @@ def command(word, reels, start, stop, payout):
         else:
             ruler_on()
     elif cmd == "brightness" and arg:
-        global BRIGHTNESS
         try:
-            BRIGHTNESS = max(0.0, min(1.0, float(arg)))
+            set_bri(max(0.0, min(1.0, float(arg))) * 255)
         except ValueError:
             print("error brightness takes a number from 0 to 1")
             return
@@ -1475,16 +1958,15 @@ LIGHT_WORDS = ("coin", "credit", "win", "bigwin", "jackpot", "attract", "next", 
                "reach", "reg", "big", "bonus", "loss", "door", "door_end", "tilt", "tilt_end", "reset")
 
 
-_mode_now = ["app"]                # which mode the buttons are in right now
-_app_seen = [0]                    # last time a command arrived over USB
-
-
 def main():
     global _show, _game
-    if COUNT_TEST:
-        count_test()
     load_presets()
     _show = Show(time.ticks_ms())
+    build_hw()
+    strip.blank()
+    if not set_show(CFG["preset_id"]):
+        set_show("auto")
+    _dirty[0] = False
     inputs = [Input(p, n, m) for p, (n, m) in INPUTS.items()]
     uart = None
     if USE_UART:
@@ -1492,42 +1974,14 @@ def main():
             uart = machine.UART(UART_ID, baudrate=UART_BAUD, tx=machine.Pin(UART_TX), rx=machine.Pin(UART_RX))
         except Exception as e:
             print("UART off:", e)
-
-    Reel = ContinuousReel if SERVO_MODE == "continuous" else PositionalReel
-    reels = [Reel(i) for i in range(3)]
-    start_btn = Button(START_PIN)                  # BET in pachislo mode
-    stop_btns = [Button(p) for p in STOP_PINS]
-    payout = Payout(reels) if PAYOUT_ENABLED else None
-    payout_btn = Button(PAYOUT_BUTTON_PIN)         # CASH OUT in pachislo mode
-    lever_btn = Button(PINS["lever"])
-    maxbet_btn = Button(PINS["maxbet"])
-    reset_btn = Button(PINS["reset"])
-    _game = Pachislo(reels, payout)
-    state = {"round": False}
+    _game = Pachislo(REELS, PAY[0])
     usb_pending, uart_pending = [""], [""]
     _app_seen[0] = time.ticks_add(time.ticks_ms(), -APP_TIMEOUT_MS - 1)
-
-    def start(i=None):
-        """i = reel index 0-2, or None for every reel that is stopped."""
-        started = [n for n in (range(3) if i is None else (i,)) if reels[n].start()]
-        if not started:
-            return
-        print("SPIN reel", " ".join(str(n + 1) for n in started))
-        if not state["round"]:
-            lights_event("spin")
-        state["round"] = True
-
-    def stop(i=None):
-        """i = reel index 0-2, or None for all spinning reels."""
-        stopped = [n for n in (range(3) if i is None else (i,)) if reels[n].stop()]
-        if not stopped:
-            return
-        print("STOP reel", " ".join(str(n + 1) for n in stopped))
-        _flash_at[0] = time.ticks_ms()
+    _uptime[1] = time.ticks_ms()
 
     def usb_read():
         s = ""
-        while _poll and len(s) < 64 and _poll.poll(0):
+        while _poll and len(s) < 128 and _poll.poll(0):
             s += sys.stdin.read(1)
         return s
 
@@ -1539,46 +1993,28 @@ def main():
                 return None
         return None
 
-    def switch_mode(now):
-        want = "pachislo" if MODE == "pachislo" or (
-            MODE == "auto" and time.ticks_diff(now, _app_seen[0]) > APP_TIMEOUT_MS) else "app"
-        if want == _mode_now[0]:
-            return
-        _mode_now[0] = want
-        for r in reels:                            # a half-played round never carries over
-            r.stop()
-        state["round"] = False
-        if _game.state == "spin":
-            _game.credits += _game.bet             # refund the bet
-            _game.bet = 0
-        print("MODE", want)
-        if want == "pachislo":
-            _game._wait()
-        else:
-            _game.state = "ready" if _game.credits else "attract"
-            lights_event("idle")
-            _game.report()
-
+    print("PONG:FW=" + FW_VERSION)
     print("HELLO picoslot %d %s %d" % (VERSION, SERVO_MODE, NUM_LEDS))
-    print("Slot machine ready. No app: pachislo game (BET, LEVER, STOP 1-3). App: START spins all.")
-    print("Commands: spin stop spin1-3 stop1-3 speed payout status | mode auto/app/pachislo | bet maxbet lever "
-          "cashout reset odds game | show <name> | preset ... | pins pinmap | brightness leds ruler")
+    print("Slot machine ready in STANDALONE mode (BET, LEVER, STOP 1-3). Service commands: PING, GET:STATE, MODE:DIAG ...")
     print(pins_line())
 
     try:
         while True:
             now = time.ticks_ms()
-            before = [r.spinning for r in reels]
+            _uptime[0] += time.ticks_diff(now, _uptime[1])
+            _uptime[1] = now
+            before = [r.spinning for r in REELS]
             switch_mode(now)
             pach = _mode_now[0] == "pachislo"
-            bet_p = start_btn.pressed()
-            lever_p, max_p, cash_p, reset_p = (lever_btn.pressed(), maxbet_btn.pressed(),
-                                               payout_btn.pressed(), reset_btn.pressed())
-            stops = [b.pressed() for b in stop_btns]
+            b = BTN
+            bet_p, lever_p, max_p = b["bet"].pressed(), b["lever"].pressed(), b["maxbet"].pressed()
+            cash_p, reset_p = b["cashout"].pressed(), b["reset"].pressed()
+            stops = [b["stop1"].pressed(), b["stop2"].pressed(), b["stop3"].pressed()]
+            payout = PAY[0]
             if pach:
                 if bet_p:
                     _game.add_bet(1)
-                if start_btn.held(HOLD_TO_SPIN_MS) or lever_p:
+                if b["bet"].held(HOLD_TO_SPIN_MS) or lever_p:
                     _game.lever()
                 if max_p:
                     _game.add_bet(MAX_BET)
@@ -1590,16 +2026,16 @@ def main():
                 if reset_p:
                     lights_event("reset")
                     _game.reset()
-                if reset_btn.held(RESET_HOLD_MS):
+                if b["reset"].held(RESET_HOLD_MS):
                     _game.next_odds()
             else:
                 if bet_p or lever_p:
-                    start(None)
+                    start_reels(None)
                 for i, p in enumerate(stops):
                     if p:
-                        stop(i)
+                        stop_reels(i)
                 if reset_p:
-                    stop(None)
+                    stop_reels(None)
                 if cash_p and payout:
                     payout.fire("button")
             for inp in inputs:
@@ -1607,38 +2043,32 @@ def main():
             for line in read_lines(usb_read, usb_pending):
                 _app_seen[0] = time.ticks_ms()
                 switch_mode(_app_seen[0])
-                command(line.strip().lower(), reels, start, stop, payout)
+                line = line.strip()
+                if line[:1].isupper():
+                    protocol(line)
+                else:
+                    command(line.lower(), REELS, start_reels, stop_reels, PAY[0])
             for line in read_lines(uart_read, uart_pending):
                 lights_event(line)
-            for r in reels:
+            for r in REELS:
                 r.update()
-            if [r.spinning for r in reels] != before:
-                report(reels)       # tells the app about cabinet buttons too
-            if payout:
-                payout.update()
+            if [r.spinning for r in REELS] != before:
+                report(REELS)       # tells the app about cabinet buttons too
+            if PAY[0]:
+                PAY[0].update()
             if pach:
                 _game.update()
-            # App mode round over: check for a line-up, otherwise calm the lights down.
-            elif state["round"] and not any(r.spinning for r in reels):
-                state["round"] = False
-                if payout and PAYOUT_ON_LINE_UP and SERVO_MODE == "positional" and all_lined_up(reels):
-                    payout.fire("all reels lined up")
+            # DIAG round over: check for a line-up, otherwise calm the lights down.
+            elif _round[0] and not any(r.spinning for r in REELS):
+                _round[0] = False
+                if PAY[0] and PAYOUT_ON_LINE_UP and SERVO_MODE == "positional" and all_lined_up(REELS):
+                    PAY[0].fire("all reels lined up")
                 else:
                     lights_event("idle")
             draw_frame()
             time.sleep_ms(LOOP_MS)
     except KeyboardInterrupt:
-        for r in reels:
-            r.spinning = False
-            if isinstance(r, ContinuousReel):
-                r.servo.pulse_us(r.neutral)
-        time.sleep_ms(100)
-        for r in reels:
-            r.servo.off()
-        if payout and payout.out:
-            payout.out.value(0)
-        fill((0, 0, 0))
-        show()
+        outputs_off()
         print("Stopped.")
 
 
