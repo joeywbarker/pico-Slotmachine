@@ -45,6 +45,9 @@ class SlotLink private constructor(
 
     fun send(line: String) = write((line + "\r\n").toByteArray())
 
+    /** Control keys for the MicroPython REPL: 3 = Ctrl-C (stop the program), 4 = Ctrl-D (soft reset, runs main.py). */
+    fun sendRaw(vararg bytes: Int) = write(ByteArray(bytes.size) { bytes[it].toByte() })
+
     private fun write(bytes: ByteArray) = synchronized(writeLock) {
         var off = 0
         while (off < bytes.size) {

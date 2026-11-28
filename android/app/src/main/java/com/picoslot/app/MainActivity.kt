@@ -12,7 +12,11 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
+import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
@@ -33,6 +37,21 @@ class MainActivity : Activity() {
     @Volatile private var link: SlotLink? = null
     private val consoleLines = ArrayDeque<String>()
     private var partial = ""
+    private val ui = Handler(Looper.getMainLooper())
+
+    // What the Pico tells us back. The app only trusts the slot program once it answers "ping".
+    private lateinit var controller: TextView
+    private val reelState = arrayOfNulls<TextView>(3)
+    private lateinit var speedBar: SeekBar
+    private lateinit var speedLabel: TextView
+    private var dragging = false
+    private var lastSpeedSent = 0L
+    private var programVersion = 0          // from "HELLO picoslot <n>", 0 = not heard yet
+    private var atPrompt = false            // saw MicroPython's ">>>" prompt: main.py isn't running
+    private var oldProgram = false          // saw output from the older slot program
+    private var triedRestart = false
+    private var checkId = 0
+    private val waitingFor = mutableMapOf<String, Long>()   // command -> time sent, until "ok <command>"
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -58,11 +77,11 @@ class MainActivity : Activity() {
         connectButton = findViewById(R.id.connect)
         connectButton.setOnClickListener { if (link == null) connect() else disconnect("Disconnected.") }
 
-        bind(findViewById(R.id.spin), "start")
+        controller = findViewById(R.id.controller)
+        bind(findViewById(R.id.spinAll), "spin")
+        bind(findViewById(R.id.stopAll), "stop")
         bind(findViewById(R.id.payout), "payout")
-
-        val stops = findViewById<LinearLayout>(R.id.stops)
-        for (i in 1..3) stops.addView(ghost("STOP $i", "stop$i", tall = true), weighted(i > 1))
+        buildReels(findViewById(R.id.reels))
 
         grid(findViewById(R.id.shows), listOf(
             "Rainbow" to "show rainbow", "Marquee" to "show marquee", "Comet" to "show comet",
@@ -71,8 +90,9 @@ class MainActivity : Activity() {
             "Coin" to "coin", "Win" to "win", "Big win" to "bigwin",
             "Jackpot" to "jackpot", "Attract" to "attract", "Lights idle" to "idle"))
 
-        val speedLabel = findViewById<TextView>(R.id.speedLabel)
-        slider(findViewById(R.id.speed), 250, { "Spin speed · ${it + 200}" }, speedLabel) { "speed ${it + 200}" }
+        speedLabel = findViewById(R.id.speedLabel)
+        speedBar = findViewById(R.id.speed)
+        speedSlider()
         val brightLabel = findViewById<TextView>(R.id.brightLabel)
         slider(findViewById(R.id.brightness), 10, { "Brightness · ${it + 5}%" }, brightLabel) {
             "brightness %.2f".format(java.util.Locale.US, (it + 5) / 100f)
@@ -80,6 +100,8 @@ class MainActivity : Activity() {
 
         findViewById<Button>(R.id.install).setOnClickListener { confirmInstall() }
         controls += findViewById<View>(R.id.install)
+        findViewById<Button>(R.id.restart).setOnClickListener { restartProgram() }
+        controls += findViewById<View>(R.id.restart)
 
         val filter = IntentFilter().apply {
             addAction(ACTION_PERMISSION)
@@ -128,8 +150,74 @@ class MainActivity : Activity() {
         bind(this, command)
     }
 
-    private fun weighted(gapStart: Boolean) = LinearLayout.LayoutParams(0, dp(52), 1f).apply {
-        if (gapStart) marginStart = dp(8)
+    /** Three columns: REEL n, its live state (from the Pico), START n and STOP n. */
+    private fun buildReels(row: LinearLayout) {
+        for (i in 0 until 3) {
+            val n = i + 1
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setBackgroundResource(R.drawable.bg_reel)
+                setPadding(dp(8), dp(10), dp(8), dp(8))
+            }
+            col.addView(TextView(this).apply {
+                text = "REEL $n"
+                textSize = 11f
+                letterSpacing = 0.18f
+                setTextColor(getColor(R.color.text_dim))
+                typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            })
+            val state = TextView(this).apply {
+                textSize = 13f
+                setPadding(0, dp(4), 0, dp(8))
+            }
+            reelState[i] = state
+            col.addView(state)
+            col.addView(ghost("Start $n", "spin$n"), LinearLayout.LayoutParams(-1, dp(44)))
+            col.addView(Button(this).apply {
+                text = "Stop $n"
+                isAllCaps = false
+                textSize = 13f
+                setTextColor(getColor(R.color.text))
+                setBackgroundResource(R.drawable.bg_button_stop)
+                stateListAnimator = null
+                minHeight = 0
+                minimumHeight = 0
+                bind(this, "stop$n")
+            }, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(6) })
+            row.addView(col, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) marginStart = dp(8) })
+        }
+        showReels(null)
+    }
+
+    /** [spinning] = what the Pico reported, or null when we don't know (not connected / no answer). */
+    private fun showReels(spinning: List<Boolean>?) {
+        reelState.forEachIndexed { i, v ->
+            val on = spinning?.getOrNull(i)
+            v?.text = when (on) { true -> "● Spinning"; false -> "● Stopped"; null -> "● —" }
+            v?.setTextColor(getColor(when (on) { true -> R.color.ok; false -> R.color.text_dim; null -> R.color.idle }))
+        }
+    }
+
+    /** Spin speed in percent. Sent while dragging (a few times a second) so the reels change speed live. */
+    private fun speedSlider() {
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        speedBar.progress = prefs.getInt("speed_pct", 100) - 1
+        speedLabel.text = "Spin speed · ${speedBar.progress + 1}%"
+        speedBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
+                speedLabel.text = "Spin speed · ${p + 1}%"
+                val now = SystemClock.uptimeMillis()
+                if (fromUser && now - lastSpeedSent > 150) { lastSpeedSent = now; send("speed ${p + 1}", quiet = true) }
+            }
+            override fun onStartTrackingTouch(s: SeekBar) { dragging = true }
+            override fun onStopTrackingTouch(s: SeekBar) {
+                dragging = false
+                prefs.edit().putInt("speed_pct", s.progress + 1).apply()
+                send("speed ${s.progress + 1}")
+            }
+        })
+        controls += speedBar
     }
 
     private fun grid(parent: LinearLayout, items: List<Pair<String, String>>) {
@@ -163,6 +251,7 @@ class MainActivity : Activity() {
     private fun setConnected(on: Boolean, name: String? = null) {
         controls.forEach { it.isEnabled = on; it.alpha = if (on) 1f else 0.45f }
         connectButton.text = if (on) "Disconnect" else "Connect"
+        if (!on) { controller.text = ""; showReels(null) }
         status.text = if (on) "Connected${name?.let { " · $it" } ?: ""}" else "Not connected"
         dot.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
@@ -181,7 +270,104 @@ class MainActivity : Activity() {
         val all = partial + text.replace("\r", "")
         val lines = all.split("\n")
         partial = lines.last()
-        lines.dropLast(1).filter { it.isNotBlank() && it != ">>> " }.forEach { log(it) }
+        lines.dropLast(1).filter { it.isNotBlank() && it != ">>> " }.forEach { onLine(it.trim()) }
+        // The REPL prompt has no newline after it, so it sits in [partial].
+        if (partial.endsWith(">>> ") || partial == ">>>") { atPrompt = true; programVersion = 0 }
+    }
+
+    private fun onLine(line: String) {
+        when {
+            line.startsWith("REELS ") -> {
+                // "REELS 1 0 1 SPEED 60": quiet, it drives the reel indicators instead of the console
+                val p = line.split(" ")
+                showReels(p.drop(1).take(3).map { it == "1" })
+                p.indexOf("SPEED").takeIf { it > 0 }?.let { p.getOrNull(it + 1)?.toIntOrNull() }?.let { pct ->
+                    if (!dragging) { speedBar.progress = pct - 1; speedLabel.text = "Spin speed · $pct%" }
+                }
+                return
+            }
+            line.startsWith("HELLO picoslot") -> {
+                val first = programVersion == 0
+                programVersion = line.split(" ").getOrNull(2)?.toIntOrNull() ?: 1
+                atPrompt = false; oldProgram = false
+                controller.text = "slot program v$programVersion ✓"
+                controller.setTextColor(getColor(R.color.ok))
+                if (first) {
+                    log("The slot program is running. Ready to spin.")
+                    // Make the Pico match the sliders (it starts at full speed after every power-up).
+                    send("speed ${speedBar.progress + 1}", quiet = true)
+                    val bright = getSharedPreferences("settings", MODE_PRIVATE).getInt("slider_${R.id.brightness}", 10) + 5
+                    send("brightness %.2f".format(java.util.Locale.US, bright / 100f), quiet = true)
+                    send("status", quiet = true)
+                }
+                return
+            }
+            line.startsWith("ok ") -> { waitingFor.remove(line.removePrefix("ok ").trim()); return }
+            line.startsWith("Slot reels ready") || line.startsWith("unknown event:") ||
+                line.startsWith("Slot machine ready (") -> oldProgram = true
+            line.startsWith(">>>") || line.contains("NameError") -> { atPrompt = true; programVersion = 0 }
+        }
+        log(line)
+    }
+
+    // ---- checking that the slot program answers ----
+
+    /** Asks the Pico "ping" and, if nothing sensible comes back, works out why and says so. */
+    private fun checkProgram(delayMs: Long = 400) {
+        val id = ++checkId
+        ui.postDelayed({
+            if (id != checkId || link == null || programVersion > 0) return@postDelayed
+            controller.text = "checking…"
+            controller.setTextColor(getColor(R.color.text_dim))
+            send("ping", quiet = true)
+            ui.postDelayed({ if (id == checkId && link != null) afterPing() }, 1800)
+        }, delayMs)
+    }
+
+    private fun afterPing() {
+        if (programVersion > 0) return
+        when {
+            atPrompt && !triedRestart -> {
+                triedRestart = true
+                log("The Pico is sitting at the MicroPython >>> prompt, so the slot program isn't running. Starting it…")
+                softReset()
+            }
+            oldProgram -> {
+                problem("old program · tap Install")
+                log("This Pico runs an older slot program that doesn't understand the app's buttons. " +
+                    "Tap \"Install controller on the Pico\" below to update it.")
+            }
+            atPrompt -> {
+                problem("program not running")
+                log("The slot program still isn't running (no main.py?). Tap \"Install controller on the Pico\".")
+            }
+            else -> {
+                problem("no answer")
+                log("No answer from the slot program. Tap \"Restart the program\", or \"Install controller\" if that doesn't help.")
+            }
+        }
+    }
+
+    private fun problem(text: String) {
+        controller.text = text
+        controller.setTextColor(getColor(R.color.warn))
+    }
+
+    /** Ctrl-C stops whatever runs, Ctrl-D soft-resets MicroPython, which starts main.py again. */
+    private fun softReset() {
+        val l = link ?: return
+        programVersion = 0
+        worker.execute {
+            runCatching { l.sendRaw(3); Thread.sleep(300); l.sendRaw(3); Thread.sleep(200); l.sendRaw(4) }
+                .onFailure { runOnUiThread { log("Restart failed: ${it.message}") } }
+        }
+        checkProgram(2500)
+    }
+
+    private fun restartProgram() {
+        log("Restarting the program on the Pico…")
+        triedRestart = true
+        softReset()
     }
 
     // ---- USB ----
@@ -210,7 +396,9 @@ class MainActivity : Activity() {
                 link = l
                 runOnUiThread {
                     setConnected(true, device.productName)
-                    log("Connected. Press SPIN!")
+                    programVersion = 0; atPrompt = false; oldProgram = false; triedRestart = false
+                    log("Connected. Checking the slot program…")
+                    checkProgram()
                 }
             } catch (e: Exception) {
                 runOnUiThread { log("Couldn't connect: ${e.message}") }
@@ -226,9 +414,21 @@ class MainActivity : Activity() {
         log(reason)
     }
 
-    private fun send(command: String) {
+    private fun send(command: String, quiet: Boolean = false) {
         val l = link ?: return log("Not connected. Tap Connect.")
-        log("> $command")
+        if (!quiet) {
+            log("> $command")
+            // Every command is answered with "ok <command>". Say so if it isn't, instead of failing silently.
+            val sentAt = SystemClock.uptimeMillis()
+            waitingFor[command] = sentAt
+            ui.postDelayed({
+                if (waitingFor[command] == sentAt && link != null) {
+                    waitingFor.remove(command)
+                    log("⚠ The Pico didn't answer \"$command\".")
+                    if (programVersion > 0) { programVersion = 0; checkProgram(0) }
+                }
+            }, 1500)
+        }
         worker.execute {
             try { l.send(command) } catch (e: Exception) { runOnUiThread { log("Send failed: ${e.message}") } }
         }
@@ -256,13 +456,15 @@ class MainActivity : Activity() {
                     val pct = (p * 100).toInt() / 10 * 10
                     if (pct != last) { last = pct; runOnUiThread { status.text = "Installing… $pct%" } }
                 }
-                "Installed. The Pico restarted with the slot controller."
+                "Installed. The Pico restarted with the slot program."
             } catch (e: Exception) {
                 "Install failed: ${e.message}"
             }
             runOnUiThread {
                 log(msg)
                 setConnected(link != null, null)
+                programVersion = 0; atPrompt = false; oldProgram = false; triedRestart = false
+                checkProgram(2000)
             }
         }
     }
