@@ -1,0 +1,81 @@
+name: Compile firmware
+
+# Started by the Pico Flasher app (or by hand from the Actions tab).
+# Compiles an Arduino sketch from firmware/<project>/ for one board and publishes the UF2
+# on a release tagged fw-<request_id>, which the app downloads and flashes.
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: Sketch folder, either a name under firmware/ or a path from the repo root (holds <name>.ino)
+        default: blink
+      board:
+        description: arduino-pico board id (e.g. rpipico, rpipico2, seeed_xiao_rp2040)
+        default: rpipico
+      request_id:
+        description: ID the app uses to find this build (defaults to the run ID)
+        required: false
+
+run-name: Compile ${{ inputs.project }} for ${{ inputs.board }} ${{ inputs.request_id }}
+
+permissions:
+  contents: write
+
+env:
+  CORE_URL: https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.arduino15
+          key: arduino-pico-${{ runner.os }}-v1
+
+      - name: Install the RP2040/RP2350 core
+        run: |
+          arduino-cli core update-index --additional-urls "$CORE_URL"
+          arduino-cli core install rp2040:rp2040 --additional-urls "$CORE_URL"
+
+      - name: Find the sketch folder
+        run: |
+          p="${{ inputs.project }}"
+          if [ -d "firmware/$p" ]; then d="firmware/$p"; else d="$p"; fi
+          [ -d "$d" ] || { echo "No sketch folder $d" | tee build.log; exit 1; }
+          echo "SKETCH_DIR=$d" >> "$GITHUB_ENV"
+          echo "SKETCH_NAME=$(basename "$d")" >> "$GITHUB_ENV"
+
+      - name: Install libraries (<sketch folder>/libraries.txt, one per line)
+        run: |
+          f="$SKETCH_DIR/libraries.txt"
+          if [ -f "$f" ]; then
+            grep -v '^\s*#' "$f" | sed '/^\s*$/d' | while read -r lib; do arduino-cli lib install "$lib"; done
+          fi
+
+      - name: Compile
+        id: compile
+        run: |
+          set -o pipefail
+          arduino-cli compile --fqbn "rp2040:rp2040:${{ inputs.board }}" --output-dir out \
+            "$SKETCH_DIR" 2>&1 | tee build.log
+          cp out/*.uf2 firmware.uf2
+
+      - name: Publish result
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: fw-${{ inputs.request_id || github.run_id }}
+        run: |
+          [ -f build.log ] || echo "The build stopped before compiling. Open the Actions run for details." > build.log
+          files="build.log"
+          [ -f firmware.uf2 ] && files="firmware.uf2 build.log"
+          gh release create "$TAG" $files --prerelease --title "${SKETCH_NAME:-${{ inputs.project }}} for ${{ inputs.board }}" \
+            --notes "Compiled by run ${{ github.run_id }}. Status: ${{ steps.compile.outcome }}"
+          # Keep only the 10 newest firmware builds.
+          gh release list --limit 100 --json tagName,createdAt -q '.[] | select(.tagName | startswith("fw-")) | .tagName' \
+            | tail -n +11 | while read -r old; do gh release delete "$old" --yes --cleanup-tag; done
