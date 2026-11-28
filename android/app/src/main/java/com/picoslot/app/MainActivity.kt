@@ -843,7 +843,7 @@ class MainActivity : Activity() {
         soundNote.text = when {
             on == null -> "The Pico runs firmware without sound. Tap Install controller (Diagnostics tab) to add it."
             s.audio == "NOFILES" -> "sound.py isn't on the Pico. Tap Install controller (Diagnostics tab)."
-            s.audio == "NOPIN" -> "No sound pin set. Pick one for \"Sound out\" on the Calibration tab (default GP12)."
+            s.audio == "NOPIN" -> "No sound pin set. Pick one for \"Sound out\" on the Calibration tab (default GP14)."
             s.audio == "OFF" -> "The sound player didn't start on the Pico. See the serial console for the SOUND: line."
             else -> ""
         }
@@ -996,7 +996,7 @@ class MainActivity : Activity() {
         confirm("Install the slot controller v$BUNDLED_FW?",
             "This replaces main.py on the Pico with the one-Pico slot program this app carries, and copies sound.py and the " +
                 "sfx/ sound clips for the cabinet speaker. Saved settings in config.json are kept. Default servo pins are " +
-                "GP0 / GP2 / GP4, sound out is GP12.", "Install") { install() }
+                "GP0 / GP2 / GP4, sound out is GP14.", "Install") { install() }
     }
 
     private fun install() {

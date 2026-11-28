@@ -90,7 +90,7 @@ DEFAULT_PINS = {
     "cashout": 10,   # cash-out / cancel bet
     "reset":    5,   # door-key reset switch (hold 3 s = change odds level)
     "motor":   11,   # output: novelty hopper motor through a MOSFET/relay
-    "audio":   12,   # PWM sound out -> 1k/10nF filter -> amp input (TDA1517P). Own PWM slice (6).
+    "audio":   14,   # PWM sound out -> 4.7k (1k + 10nF to GND) -> amp L input. Own PWM slice (7).
 }
 RESERVED_PINS = (23, 24, 25)
 REQUIRED_PINS = ("servo1", "servo2", "servo3", "led")
@@ -261,9 +261,10 @@ ZONES = {
 #   mode "edge":  fires once when the signal goes active (coin pulse, win pulse)
 #   mode "level": event while active, "<name>_end" when released (door switch)
 INPUTS = {
-    # Optional extra signals (button or optocoupler to G, active LOW). Free pins: GP12, GP13, GP14, GP16-GP22.
+    # Optional extra signals (button or optocoupler to G, active LOW). Free pins: GP12, GP13, GP16-GP22
+    # (GP14 is the sound pin).
     # 13: ("coin", "edge"),     # coin switch
-    # 14: ("door", "level"),    # cabinet door switch
+    # 12: ("door", "level"),    # cabinet door switch
 }
 DEBOUNCE_MS = 30
 

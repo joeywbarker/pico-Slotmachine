@@ -5,17 +5,18 @@ Service, calibration and diagnostics console for the one-Pico slot machine (3 se
 ## What's new (slot firmware 2.1.0): cabinet sound
 
 - **Sound effects from the cabinet speaker.** The Pico plays 20 clips (reel start, ticks, each reel stop, near miss,
-  win, bonus fanfare, jackpot siren, coins, payout, error, attract jingle) from its own flash out of **GP12** into the
+  win, bonus fanfare, jackpot siren, coins, payout, error, attract jingle) from its own flash out of **GP14** into the
   cabinet amp. The phone plays nothing.
 - **Cabinet sound card** on Bench & Play: sound on/off, volume 0-10 and a test player for every clip. On/off and
   volume are kept by **Save to Pico Flash**.
 - **Install controller** now also copies `sound.py` and the `sfx/` clips. The first install takes a minute or two;
   later installs skip clips that are already there.
-- New pin **Sound out (AUD)** in the pin mapper (default GP12, must not share a PWM slice with a servo).
+- New pin **Sound out (AUD)** in the pin mapper (default GP14, must not share a PWM slice with a servo).
 
-## Wiring the amp (TDA1517P)
+## Wiring the amp (stereo TPA3110-type board)
 
-GP12 → 1 kΩ → (10 nF to GND) → 1 µF → amp IN. Pico GND to the amp's input GND. The amp runs from its own 12 V supply.
+GP14 → 4.7 kΩ → amp L input hole, with 1 kΩ and 10 nF from the L hole to ground. Pico GND to the middle (ground)
+input hole. The amp runs from a 12 V adapter on VCC / GND. Speaker on L+ and L− only; never tie L− or R− to ground.
 Full diagram in `combined/README.md`, *Cabinet sound*.
 
 Not yet run on the cabinet: the sound player was checked in a desktop simulation only.

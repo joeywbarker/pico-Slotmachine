@@ -22,7 +22,7 @@ RP2040 PWM slices (slice = GP ÷ 2, so GP0+GP1 or GP2+GP3 are refused), and GP23
 | Spin LEVER / spin button (`BS`) | **GP3** and G |
 | MAX BET button | **GP1** and G |
 | RESET / door-key switch | **GP5** and G |
-| Sound out (`AUD`) | **GP12** → 1 kΩ / 10 nF filter → amp input, see *Cabinet sound* below |
+| Sound out (`AUD`) | **GP14** → 4.7 kΩ → amp L input (1 kΩ and 10 nF from L to GND), see *Cabinet sound* below |
 | LED strip DIN | **GP15** → 74AHCT125 level shifter → 330 Ω → strip DIN (a short wire straight from GP15 often works for a bench test) |
 | Servo red (+) and LED strip 5V | **+5V of the separate supply**, never the Pico's 3V3 |
 | Servo brown (−), LED strip GND, supply − | joined together and to a Pico **G** pin |
@@ -39,23 +39,25 @@ Inject power at both ends of a long strip.
 The sound effects come out of the **cabinet speaker**, not the phone. `sound.py` plays the clips in `sfx/` (8 kHz mono
 16-bit WAV, 20 clips, 342 KB on the Pico's flash) as PWM audio on one pin: a 122 kHz PWM carrier with 1024 levels,
 fed by DMA at 8000 samples a second, so the reels, buttons and LEDs never wait on it. A filter turns it into a normal
-line-level signal for the amp (a TDA1517P board in this cabinet, 12 V):
+line-level signal for the amp (a stereo TPA3110-type class-D board in this cabinet, 12 V):
 
 ```
-GP12 ──[ 1 kΩ ]──┬──[ 1 µF ]──► amp IN (L, and R too if you want both speakers)
-                 │
-              [ 10 nF ]          (1 k + 10 nF ≈ 16 kHz low-pass: removes the 122 kHz PWM)
-                 │
-Pico GND ────────┴────────────► amp signal / input GND
-amp + and − ◄── the 12 V supply (its − also joins the Pico GND through the input GND)
+GP14 ──[ 4.7 kΩ ]──┬──────────┬──────► amp L input hole
+                   │          │
+                [ 1 kΩ ]   [ 10 nF ]
+                   │          │
+Pico GND ──────────┴──────────┴──────► amp input ground (middle) hole
+
+12 V adapter ──► amp VCC / GND          speaker ──► L+ and L− only
 ```
 
-- The **1 µF** blocks the 1.65 V the line idles at. Leave it out if the amp board already has input capacitors
-  (most TDA1517P boards have 220 nF-1 µF on IN).
-- Too loud even at volume 1, or crackly at the top? Put a **10 kΩ pot** after the filter (ends to the filter node and
-  GND, wiper to the 1 µF).
-- A bare TDA1517P chip (not a board) also needs its MODE pin (8) high to play; check the board photo before wiring.
-- The sound pin must not share a PWM slice with a servo (GP12 is slice 6; the servos use 0-2). `Not used` turns sound off.
+- 4.7 kΩ over 1 kΩ cuts the Pico's 3.3 V swing to about 0.6 V, a safe line level, and with the 10 nF it is a
+  ~19 kHz low-pass that removes the 122 kHz PWM. The board has its own input capacitor, so no extra one is needed.
+- **Never tie L− or R− to ground** (or to each other): a class-D (BTL) output has no ground side, and shorting it
+  can kill the amp. The speaker goes across L+ and L− only.
+- The Pico GND to the input ground hole is the only link between the Pico and the amp; the 12 V adapter powers the amp.
+- Want both channels? Wire R input to the same L input hole. Leave R+ / R− empty if there's only one speaker.
+- The sound pin must not share a PWM slice with a servo (GP14 is slice 7; the servos use 0-2). `Not used` turns sound off.
 
 Which clip plays when (only one plays at a time; a higher-priority clip cuts off a lower one, results wait for the
 reel-stop click):
@@ -195,7 +197,7 @@ The payout and the pachislo credits are novelty effects only: no real gambling o
 
 Firmware 2.1.0 adds cabinet sound. The player (`sound.py`) was checked in a desktop simulation: clips come out
 sample-for-sample, priorities, queueing and loops behave, and it starts within 64 ms. It **has not been run on a Pico or
-heard through your amp yet**: the PWM/DMA register setup and the TDA1517P wiring are the parts to check first.
+heard through your amp yet**: the PWM/DMA register setup and the amp wiring are the parts to check first.
 
 
 Firmware 2.0.0 (config.json, service protocol, PWM-slice checks, PIO/DMA LEDs, non-blocking payout wiggle) was checked

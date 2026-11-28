@@ -1,12 +1,13 @@
 # sound.py  -  cabinet sound effects for the one-Pico slot machine (MicroPython, RP2040 / RP2350)
 #
 # Plays the 8 kHz mono 16-bit WAV clips in sfx/ on the Pico's flash out of ONE GPIO as PWM audio:
-#   Pico audio pin -- 1 kohm --+-- (attenuator / volume pot) -- 1 uF -- amp input (e.g. TDA1517P IN)
-#                              |
-#                            10 nF
-#                              |
-#   Pico GND ------------------+------------------------------------- amp signal GND
-# The 1k/10nF low-pass (~16 kHz) turns the 122 kHz PWM into a plain audio signal.
+#   Pico audio pin (GP14) -- 4.7 kohm --+--------------> amp L input (the board has its own input cap)
+#                                       |        |
+#                                     1 kohm   10 nF
+#                                       |        |
+#   Pico GND ---------------------------+--------+-----> amp input GND
+# 4.7k/1k cuts the 3.3 V swing to ~0.6 V for the amp's line input, and with the 10 nF makes a ~19 kHz
+# low-pass that turns the 122 kHz PWM into a plain audio signal.
 #
 # How it plays without stalling the game: the PWM runs at 122 kHz with 1024 levels, and one DMA
 # channel, paced by a DMA timer at the clip's sample rate, copies levels from a 2 KB ring buffer
