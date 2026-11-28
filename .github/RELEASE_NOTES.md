@@ -2,7 +2,13 @@
 
 Service, calibration and diagnostics console for the one-Pico slot machine (3 servo reels + LED light show) over USB-C.
 
-## What's new (slot firmware 2.1.2): sound actually comes out
+## What's new: Python mode
+
+- **🐍 Python mode** in the serial console (Diagnostics tab): stops the slot program and gives you the Pico's
+  MicroPython `>>>` prompt right in the app. Type Python and tap Send (Ctrl-C button to break out of a loop),
+  then **Back to slot program** restarts it. Handy for quick checks like `import os; os.listdir()`.
+
+## Slot firmware 2.1.2: sound actually comes out
 
 - 2.1.1 reported `AUDIO=OK` and accepted every Play, but the speaker stayed silent: the Pico's PWM sound pin was
   never switched on (newer MicroPython only starts a PWM slice once a duty value is set). 2.1.2 enables it directly.

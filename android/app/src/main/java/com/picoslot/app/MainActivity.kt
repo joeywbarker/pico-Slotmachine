@@ -52,6 +52,7 @@ class MainActivity : Activity() {
     private var legacyVersion = 0                  // from the older "HELLO picoslot <n>"
     private var atPrompt = false                   // MicroPython ">>>" prompt: main.py isn't running
     private var triedRestart = false
+    private var replMode = false                   // Python console: slot program stopped, lines go to the >>> REPL
     private var pingId = 0
     private var state: PicoState? = null
 
@@ -102,6 +103,9 @@ class MainActivity : Activity() {
     private lateinit var fwLabel: TextView
     private lateinit var console: TextView
     private lateinit var consoleBox: LinearLayout
+    private lateinit var consoleInput: EditText
+    private lateinit var replButton: Button
+    private lateinit var replCtrlC: Button
     private val consoleLines = ArrayDeque<String>()
 
     private val poll = object : Runnable {
@@ -597,12 +601,29 @@ class MainActivity : Activity() {
                 hint = "GET:STATE"; isSingleLine = true; textSize = 13f; typeface = Typeface.MONOSPACE
                 setTextColor(getColor(R.color.text)); setHintTextColor(getColor(R.color.text_dim)); setBackgroundResource(R.drawable.bg_field)
                 setPadding(dp(10), 0, dp(10), 0)
+                imeOptions = EditorInfo.IME_ACTION_SEND
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             }
+            consoleInput = input
+            val sendLine = {
+                val t = input.text.toString()
+                if (replMode) { sendRepl(t); input.setText("") }        // blank lines matter in Python (end a block)
+                else t.trim().takeIf { it.isNotEmpty() }?.let { send(it); input.setText("") }
+            }
+            input.setOnEditorActionListener { _, _, _ -> sendLine(); true }
             line.addView(input, LinearLayout.LayoutParams(0, dp(42), 1f))
-            line.addView(plainButton("Send", 13f) {
-                input.text.toString().trim().takeIf { it.isNotEmpty() }?.let { send(it); input.setText("") }
-            }, LinearLayout.LayoutParams(dp(76), dp(42)).apply { marginStart = dp(8) })
+            line.addView(plainButton("Send", 13f) { sendLine() }, LinearLayout.LayoutParams(dp(76), dp(42)).apply { marginStart = dp(8) })
             consoleBox.addView(line, lp(top = 8))
+            val replRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            replButton = plainButton("🐍 Python mode (>>> prompt)", 13f) { if (replMode) exitRepl() else enterRepl() }
+            replRow.addView(replButton, LinearLayout.LayoutParams(0, dp(42), 1f))
+            replCtrlC = plainButton("Ctrl-C", 13f) { link?.let { l -> worker.execute { runCatching { l.sendRaw(3) } } } }
+            replCtrlC.visibility = View.GONE
+            replRow.addView(replCtrlC, LinearLayout.LayoutParams(dp(84), dp(42)).apply { marginStart = dp(8) })
+            consoleBox.addView(replRow, lp(top = 8))
+            consoleBox.addView(label("Python mode stops the slot program and talks to MicroPython directly, e.g. " +
+                "import os; os.listdir() or print(open('config.json').read()). Tap Back to slot program when done.").apply { textSize = 11f },
+                lp(top = 4))
             c.addView(consoleBox)
             head.setOnClickListener {
                 val open = consoleBox.visibility != View.VISIBLE
@@ -728,6 +749,14 @@ class MainActivity : Activity() {
     // ================================================================ what the Pico says
 
     private fun onPicoText(text: String) = runOnUiThread {
+        if (replMode) {                                   // Python mode: show everything as it comes
+            val all = partial + text.replace("\r", "")
+            val lines = all.split("\n")
+            partial = lines.last()
+            lines.dropLast(1).forEach { log(it) }
+            if (partial.endsWith(">>> ") || partial.endsWith("... ")) { log(partial.trimEnd()); partial = "" }
+            return@runOnUiThread
+        }
         val all = partial + text.replace("\r", "")
         val lines = all.split("\n")
         partial = lines.last()
@@ -933,13 +962,14 @@ class MainActivity : Activity() {
     private fun ping(delayMs: Long) {
         val id = ++pingId
         ui.postDelayed({
-            if (id != pingId || link == null || fw != null) return@postDelayed
+            if (id != pingId || link == null || fw != null || replMode) return@postDelayed
             send("PING", quiet = true)
             ui.postDelayed({ if (id == pingId && link != null && fw == null) noPong() }, 1500)
         }, delayMs)
     }
 
     private fun noPong() {
+        if (replMode) return
         when {
             legacyVersion > 0 -> log("The Pico runs the older slot program v$legacyVersion, which doesn't know this app's commands. " +
                 "Tap Install controller on the Diagnostics tab.")
@@ -961,6 +991,12 @@ class MainActivity : Activity() {
         val l = link ?: return
         link = null
         fw = null; state = null
+        if (replMode) {
+            replMode = false
+            replButton.text = "🐍 Python mode (>>> prompt)"
+            replCtrlC.visibility = View.GONE
+            consoleInput.hint = "GET:STATE"
+        }
         ui.removeCallbacks(poll)
         worker.execute { l.close() }
         setConnected(false)
@@ -986,6 +1022,38 @@ class MainActivity : Activity() {
                 .onFailure { runOnUiThread { log("Restart failed: ${it.message}") } }
         }
         ping(2500)
+    }
+
+    // ---- Python mode (MicroPython REPL) ----
+
+    private fun enterRepl() {
+        val l = link ?: return toast("Not connected.")
+        replMode = true
+        pingId++
+        ui.removeCallbacks(poll)
+        fw = null; state = null; partial = ""
+        replButton.text = "↩ Back to slot program"
+        replCtrlC.visibility = View.VISIBLE
+        consoleInput.hint = ">>> python"
+        log("— Python mode: slot program stopped. Type Python and tap Send. —")
+        worker.execute { runCatching { l.sendRaw(3); Thread.sleep(200); l.sendRaw(3); Thread.sleep(100); l.sendRaw(13) } }
+    }
+
+    private fun sendRepl(line: String) {
+        val l = link ?: return toast("Not connected.")
+        worker.execute {
+            runCatching { l.sendText(line + "\r") }.onFailure { runOnUiThread { log("Send failed: ${it.message}") } }
+        }
+    }
+
+    private fun exitRepl() {
+        replMode = false
+        partial = ""
+        replButton.text = "🐍 Python mode (>>> prompt)"
+        replCtrlC.visibility = View.GONE
+        consoleInput.hint = "GET:STATE"
+        log("— Back to the slot program —")
+        restartProgram()
     }
 
     private fun restartProgram() {
