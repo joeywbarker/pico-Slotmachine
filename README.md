@@ -28,7 +28,7 @@ Nothing has been tested on real hardware yet.
 
 ## Pins
 
-- One-Pico build: servos GP0 / GP2 / GP4 (separate PWM slices), lever GP3, MAX BET GP1, RESET GP5, BET GP6, STOP GP7-GP9, CASH OUT GP10, payout motor GP11, LED data GP15. Saved settings live in `config.json`.
+- One-Pico build: servos GP0 / GP2 / GP4 (separate PWM slices), lever GP3, MAX BET GP1, RESET GP5, BET GP6, STOP GP7-GP9, CASH OUT GP10, payout motor GP11, sound out GP14 (straight to the cabinet amp's L input, Pico GND to its input ground), LED data GP15. Saved settings live in `config.json`.
 - Two-Pico build: reels on GP0-GP2 (reels/main.py) plus lights signal GP12; lights LED data GP0. Link reels GP12 to lights GP6 and join grounds.
 - Lights: LED data GP0, Uno serial in GP1, machine inputs GP2-GP8.
 

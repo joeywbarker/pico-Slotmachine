@@ -13,13 +13,15 @@
 # Service protocol (115200 baud, one command per line, answered with OK:<msg> or ERR:<reason>):
 #   PING                       -> PONG:FW=<ver>
 #   GET:STATE                  -> STATE:MODE=<STANDALONE|DIAG>,LEDS=<n>,BRI=<0-255>,PRESET=<id>,PINS=<13 GPs>,
-#                                 TRIMS=<9 us>,UPTIME=<s>,DIRTY=<0|1>,SERVO=<CONT|POS>
+#                                 TRIMS=<9 us>,UPTIME=<s>,DIRTY=<0|1>,SERVO=<CONT|POS>,SND=<0|1>,VOL=<0-10>,
+#                                 AUDIO=<OK|OFF|NOPIN|NOFILES>
 #   MODE:<STANDALONE|DIAG>     SPIN:<ALL|1|2|3>     STOP:<ALL|1|2|3>     JOG:<1|2|3>:<delta_us>
 #   LED:PRESET:<id>            LED:BRI:<0-255>      LED:TEST:<RED|GREEN|BLUE|WALK|OFF>
 #   CFG:LEDS:<1-300>           CFG:TRIM:<1|2|3>:<min_us>,<max_us>,<stop_us>
 #   CFG:PINS:S1=<g>,S2=<g>,S3=<g>,LED=<g>,B1=<g>,B2=<g>,B3=<g>,BS=<g>   (also BET MAXBET CASH RST MOTOR)
 #   CFG:SAVE                   CFG:RESET            SYS:BOOTSEL
-# PINS in STATE are in the order S1 S2 S3 LED B1 B2 B3 BS BET MAXBET CASH RST MOTOR (-1 = not used);
+#   SND:ON   SND:OFF   SND:VOL:<0-10>   SND:TEST:<clip name, e.g. jackpot_siren>   SND:STOP
+# PINS in STATE are in the order S1 S2 S3 LED B1 B2 B3 BS BET MAXBET CASH RST MOTOR AUD (-1 = not used);
 # TRIMS are min,max,stop for reel 1, then 2, then 3. Protocol changes are live at once, but only
 # CFG:SAVE (or CFG:RESET) writes flash.
 #
@@ -45,13 +47,19 @@ except ImportError:
     rp2 = None
 
 try:
+    import sound                 # cabinet sound effects (sound.py + the sfx/ folder on the Pico)
+except Exception as e:
+    print("SOUND: off (%s)" % e)
+    sound = None
+
+try:
     import select
     _poll = select.poll()
     _poll.register(sys.stdin, select.POLLIN)
 except Exception:
     _poll = None
 
-FW_VERSION = "2.0.0"
+FW_VERSION = "2.1.0"
 VERSION = 5              # older apps check this with "ping" -> "HELLO picoslot 5"
 
 # "continuous" = 360 degree MG90S (spins forever, no position control)
@@ -66,7 +74,8 @@ REEL_DIRECTION = 1       # -1 spins the 360 reels the other way (towards each tr
 # GP0+GP1 are refused. The app's Calibration tab changes these; CFG:SAVE keeps them in config.json.
 PIN_ROLES = (("S1", "servo1"), ("S2", "servo2"), ("S3", "servo3"), ("LED", "led"),
              ("B1", "stop1"), ("B2", "stop2"), ("B3", "stop3"), ("BS", "lever"),
-             ("BET", "bet"), ("MAXBET", "maxbet"), ("CASH", "cashout"), ("RST", "reset"), ("MOTOR", "motor"))
+             ("BET", "bet"), ("MAXBET", "maxbet"), ("CASH", "cashout"), ("RST", "reset"), ("MOTOR", "motor"),
+             ("AUD", "audio"))
 DEFAULT_PINS = {
     "servo1":   0,   # reel 1 MG90S signal (orange)       PWM slice 0
     "servo2":   2,   # reel 2                             PWM slice 1
@@ -81,6 +90,7 @@ DEFAULT_PINS = {
     "cashout": 10,   # cash-out / cancel bet
     "reset":    5,   # door-key reset switch (hold 3 s = change odds level)
     "motor":   11,   # output: novelty hopper motor through a MOSFET/relay
+    "audio":   14,   # PWM sound out -> amp L input (direct, or via 4.7k with 1k + 10nF to GND). PWM slice 7.
 }
 RESERVED_PINS = (23, 24, 25)
 REQUIRED_PINS = ("servo1", "servo2", "servo3", "led")
@@ -109,7 +119,9 @@ def pin_error(p):
             return "DUPLICATE_PIN:GP%d" % v
         seen[v] = n
     slices = {}
-    for n in ("servo1", "servo2", "servo3"):
+    for n in ("servo1", "servo2", "servo3", "audio"):
+        if p.get(n) is None:
+            continue
         s = pwm_slice(p[n])
         if s in slices:
             return "PWM_SLICE_SHARED:%s,%s" % (KEY_FOR[slices[s]], KEY_FOR[n])
@@ -125,6 +137,7 @@ MAX_LEDS = 300
 DEFAULT_LEDS = 200
 DEFAULT_BRI = 100          # LED brightness cap 0-255 (100 = ~40%), keeps a full-white frame inside the PSU budget
 CONTINUOUS_SPAN_US = 450   # 360 servos: full-speed pulse distance from the stop pulse
+DEFAULT_VOLUME = 3         # cabinet sound 0-10. Low on purpose: GP14 may go straight into the amp's line input
 
 
 def default_trims():
@@ -137,7 +150,8 @@ def default_trims():
 
 def default_config():
     return {"led_count": DEFAULT_LEDS, "max_brightness": DEFAULT_BRI, "preset_id": "auto",
-            "servo_trims": default_trims(), "pin_map": dict(DEFAULT_PINS)}
+            "servo_trims": default_trims(), "pin_map": dict(DEFAULT_PINS),
+            "sound_on": True, "volume": DEFAULT_VOLUME}
 
 
 def trim_error(t):
@@ -191,6 +205,11 @@ def load_config():
     b = saved.get("max_brightness")
     if isinstance(b, int) and 0 <= b <= 255:
         cfg["max_brightness"] = b
+    if isinstance(saved.get("sound_on"), bool):
+        cfg["sound_on"] = saved["sound_on"]
+    v = saved.get("volume")
+    if isinstance(v, int) and 0 <= v <= 10:
+        cfg["volume"] = v
     if isinstance(saved.get("preset_id"), str):
         cfg["preset_id"] = saved["preset_id"]
     t = saved.get("servo_trims")
@@ -200,6 +219,8 @@ def load_config():
     if isinstance(p, dict):
         merged = dict(DEFAULT_PINS)
         merged.update(dict((k, v) for k, v in p.items() if k in DEFAULT_PINS))
+        if "audio" not in p and merged["audio"] in p.values():
+            merged["audio"] = None         # map saved before sound existed already uses that GP
         err = pin_error(merged)
         if err:
             print("CONFIG: saved pin map refused (%s), using the default pins" % err)
@@ -240,9 +261,10 @@ ZONES = {
 #   mode "edge":  fires once when the signal goes active (coin pulse, win pulse)
 #   mode "level": event while active, "<name>_end" when released (door switch)
 INPUTS = {
-    # Optional extra signals (button or optocoupler to G, active LOW). Free pins: GP12, GP13, GP14, GP16-GP22.
+    # Optional extra signals (button or optocoupler to G, active LOW). Free pins: GP12, GP13, GP16-GP22
+    # (GP14 is the sound pin).
     # 13: ("coin", "edge"),     # coin switch
-    # 14: ("door", "level"),    # cabinet door switch
+    # 12: ("door", "level"),    # cabinet door switch
 }
 DEBOUNCE_MS = 30
 
@@ -1127,6 +1149,7 @@ class Payout:
 
     def fire(self, reason):
         print("PAYOUT!", reason)
+        sfx("payout_shower", P_BIG)
         now = time.ticks_ms()
         lights_event("payout")
         if self.signal:
@@ -1218,6 +1241,8 @@ class Pachislo:
     def _wait(self):
         """Back to waiting for a bet (or attract when the meter is empty)."""
         self.state = "ready" if (self.credits or self.bet or self.bonus_left) else "attract"
+        if self.state == "attract" and _attract_sfx[0] is None:
+            _attract_sfx[0] = time.ticks_add(time.ticks_ms(), -ATTRACT_SOUND_MS + 5_000)   # jingle in 5 s
         lights_event("bonus" if self.bonus_left else ("bet" if self.bet else
                      ("idle" if self.credits else "attract")))
         self.report()
@@ -1234,6 +1259,7 @@ class Pachislo:
             self.bet += 1
             added += 1
         if added:
+            sfx("coin_rattle" if added > 1 else ("coin_clink2" if self.credits else "coin_drop"))
             print("BET", self.bet)
             self.state = "ready"
             _show.enter(S_BET, time.ticks_ms())       # restart the token-drop flash
@@ -1246,6 +1272,7 @@ class Pachislo:
             return
         if not self.bet and not self.bonus_left:
             print("Bet first (BET or MAX BET).")
+            sfx("error_beep")
             return
         big, reg, win = ODDS[self.odds]
         r = rnd(1000)
@@ -1273,6 +1300,8 @@ class Pachislo:
         for r_ in self.reels:
             r_.start()
         print("LEVER game", self.games)
+        sfx("reel_start", P_REEL)
+        sfx("reel_tick", P_TICK, loop=True, queue=True)    # ticks while the reels spin
         lights_event("bonus" if self.bonus_left else "spin")
         self.report()
 
@@ -1288,6 +1317,9 @@ class Pachislo:
         _flash_at[0] = time.ticks_ms()
         left = sum(1 for x in self.reels if x.spinning)
         print("STOP reel", i + 1)
+        sfx("reel_stop_%d" % (i + 1), P_REEL)
+        if left:
+            sfx("reel_tick2" if left == 1 and self.reach else "reel_tick", P_TICK, loop=True, queue=True)
         if left == 1 and self.reach:
             lights_event("reach")
         if left == 0:
@@ -1307,6 +1339,11 @@ class Pachislo:
         print("RESULT", o.upper(), "+%d" % pay, "(line: %s)" % " ".join(SYMBOLS[t] for t in self.targets)
               if SERVO_MODE == "positional" else "")
         lights_event({"win": "win", "reg": "reg", "big": "big", "bonus": "win", "loss": "loss"}[o])
+        t = self.targets
+        near = self.reach or t[0] == t[1] or t[1] == t[2]   # two the same on the line
+        sfx({"win": "small_win", "reg": "bonus_fanfare", "big": "jackpot_siren", "bonus": "payout_chime",
+             "loss": "near_miss" if near else "loss_tone"}[o],
+            P_BIG if o in ("reg", "big") else P_RESULT, queue=True)
         self.state = "result"
         self.result_at = time.ticks_ms()
         self.report()
@@ -1317,6 +1354,7 @@ class Pachislo:
             extra = self.credits - CREDIT_MAX
             self.credits = CREDIT_MAX
             print("HOPPER", extra)
+            sfx("payout_shower", P_BIG, queue=True)
             self.hopper()
 
     def hopper(self):
@@ -1331,6 +1369,8 @@ class Pachislo:
         self.bet = 0
         if self.credits:
             print("CASHOUT", self.credits)
+            if not self.payout:
+                sfx("payout_shower", P_BIG)         # Payout.fire plays it otherwise
             self.credits = 0
             if self.payout:
                 self.payout.fire("cash out")         # wiggle + jackpot lights + motor
@@ -1342,14 +1382,18 @@ class Pachislo:
             r.stop()
         self.credits = self.bet = self.bonus_left = 0
         self.state = "attract"
+        if SND[0]:
+            SND[0].silence()
         if not quiet:
             print("RESET")
+            sfx("button_click")
             lights_event("attract")
             self.report()
 
     def next_odds(self):
         self.odds = self.odds % 6 + 1
         print("ODDS", self.odds)
+        sfx("button_click")
         lights_event("odds")
         self.report()
 
@@ -1363,6 +1407,12 @@ class Pachislo:
                     break
         if self.state == "result" and time.ticks_diff(now, self.result_at) > RESULT_MS.get(self.outcome, 2000):
             self._wait()
+        if self.state != "attract":
+            _attract_sfx[0] = None
+        elif ATTRACT_SOUND_MS and _attract_sfx[0] is not None and \
+                time.ticks_diff(now, _attract_sfx[0]) >= ATTRACT_SOUND_MS:
+            _attract_sfx[0] = now
+            sfx("attract_loop", P_TICK)
 
 
 def load_presets():
@@ -1503,6 +1553,29 @@ def lights_event(name):
         _show.event(name, time.ticks_ms())
 
 
+# Sound priorities: a clip only cuts off one of the same or lower priority.
+P_TICK, P_BUTTON, P_REEL, P_RESULT, P_BIG = 0, 1, 2, 3, 4
+SFX_CLIPS = ("attract_loop", "bonus_fanfare", "button_click", "coin_clink2", "coin_drop", "coin_rattle",
+             "error_beep", "jackpot_siren", "loss_tone", "near_miss", "payout_chime", "payout_shower",
+             "reel_start", "reel_stop_1", "reel_stop_2", "reel_stop_3", "reel_tick", "reel_tick2",
+             "reels_stopped", "small_win")
+ATTRACT_SOUND_MS = 120_000      # replay the attract jingle this often while the cabinet sits idle (0 = never)
+_attract_sfx = [None]
+
+
+def sfx(name, prio=P_BUTTON, loop=False, queue=False):
+    if SND[0]:
+        SND[0].play(name, prio, loop, queue)
+
+
+def audio_status():
+    if not sound:
+        return "NOFILES"
+    if PINS.get("audio") is None:
+        return "NOPIN"
+    return "OK" if SND[0] else "OFF"
+
+
 def set_show(name):
     """Attract show: a built-in name, "auto" (the playlist) or a saved custom preset. False if unknown."""
     _try[0] = PRESETS.get(name)
@@ -1589,6 +1662,7 @@ def report(reels):
 REELS = []                         # the three reels (same list object for the whole run)
 BTN = {}                           # internal pin name -> Button
 PAY = [None]                       # Payout
+SND = [None]                       # sound.Sound, or None when there is no audio pin / sound.py
 _mode_now = ["pachislo"]           # "pachislo" (STANDALONE) or "app" (DIAG) right now
 _app_seen = [0]                    # last time a line arrived over USB
 _round = [False]                   # DIAG: a spin round is in progress
@@ -1610,11 +1684,19 @@ def build_hw():
     REELS[:] = [Reel(i) for i in range(3)]
     BTN.clear()
     for key, name in PIN_ROLES:
-        if name not in ("servo1", "servo2", "servo3", "led", "motor"):
+        if name not in ("servo1", "servo2", "servo3", "led", "motor", "audio"):
             BTN[name] = Button(PINS[name], key)
     PAY[0] = Payout(REELS) if PAYOUT_ENABLED else None
     if _game:
         _game.payout = PAY[0]
+    if SND[0]:
+        SND[0].close()
+        SND[0] = None
+    if sound and PINS.get("audio") is not None:
+        try:
+            SND[0] = sound.Sound(PINS["audio"], CFG["volume"], CFG["sound_on"])
+        except Exception as e:
+            print("SOUND: off (%s)" % e)
 
 
 def outputs_off():
@@ -1637,6 +1719,8 @@ def start_reels(i=None):
     if not started:
         return
     print("SPIN reel", " ".join(str(n + 1) for n in started))
+    sfx("reel_start", P_REEL)
+    sfx("reel_tick", P_TICK, loop=True, queue=True)
     if not _round[0]:
         lights_event("spin")
     _round[0] = True
@@ -1648,6 +1732,11 @@ def stop_reels(i=None):
     if not stopped:
         return
     print("STOP reel", " ".join(str(n + 1) for n in stopped))
+    sfx("reel_stop_%d" % (stopped[-1] + 1), P_REEL)
+    if not any(r.spinning for r in REELS):
+        sfx("reels_stopped", P_REEL, queue=True)
+    else:
+        sfx("reel_tick", P_TICK, loop=True, queue=True)
     _flash_at[0] = time.ticks_ms()
 
 
@@ -1695,9 +1784,11 @@ def _reel_arg(s, allow_all=True):
 def state_line():
     pins = ",".join(str(-1 if PINS.get(n) is None else PINS[n]) for _, n in PIN_ROLES)
     trims = ",".join(str(v) for t in CFG["servo_trims"] for v in t)
-    return "STATE:MODE=%s,LEDS=%d,BRI=%d,PRESET=%s,PINS=%s,TRIMS=%s,UPTIME=%d,DIRTY=%d,SERVO=%s" % (
+    return ("STATE:MODE=%s,LEDS=%d,BRI=%d,PRESET=%s,PINS=%s,TRIMS=%s,UPTIME=%d,DIRTY=%d,SERVO=%s,"
+            "SND=%d,VOL=%d,AUDIO=%s") % (
         "DIAG" if _mode_now[0] == "app" else "STANDALONE", NUM_LEDS, BRI, CFG["preset_id"], pins, trims,
-        _uptime[0] // 1000, 1 if _dirty[0] else 0, "CONT" if SERVO_MODE == "continuous" else "POS")
+        _uptime[0] // 1000, 1 if _dirty[0] else 0, "CONT" if SERVO_MODE == "continuous" else "POS",
+        1 if CFG["sound_on"] else 0, CFG["volume"], audio_status())
 
 
 def protocol(line):
@@ -1711,6 +1802,8 @@ def protocol(line):
         reply = "ERR:" + e.args[0]
     except (ValueError, IndexError):
         reply = "ERR:BAD_ARGS"
+    if reply and reply.startswith("ERR:"):
+        sfx("error_beep")
     print(reply)
 
 
@@ -1820,11 +1913,50 @@ def _protocol(head, sub, parts):
             ruler_off()
             set_leds(d["led_count"])
             set_show(d["preset_id"])
+            CFG["sound_on"], CFG["volume"] = d["sound_on"], d["volume"]
             apply_pins(d["pin_map"])
+            if SND[0]:
+                SND[0].set_on(CFG["sound_on"])
+                SND[0].set_volume(CFG["volume"])
             for r in REELS:
                 r.apply_trim()
             save_config()
             return "OK:RESET"
+        raise ProtoError("UNKNOWN_CMD")
+    if head == "SND":
+        if sub in ("ON", "OFF"):
+            CFG["sound_on"] = sub == "ON"
+            _dirty[0] = True
+            if SND[0]:
+                SND[0].set_on(CFG["sound_on"])
+            return "OK:SND=" + sub
+        if sub == "VOL":
+            v = int(parts[2])
+            if not 0 <= v <= 10:
+                raise ProtoError("BAD_VOL")
+            CFG["volume"] = v
+            _dirty[0] = True
+            if SND[0]:
+                SND[0].set_volume(v)
+                SND[0].play("button_click", P_BIG)     # so the new level can be heard
+            return "OK:VOL=%d" % v
+        if sub == "STOP":
+            if SND[0]:
+                SND[0].silence()
+            return "OK:SND=STOP"
+        if sub == "TEST":
+            name = parts[2].strip().lower()
+            if not SND[0]:
+                raise ProtoError("AUDIO_" + audio_status())
+            if not CFG["sound_on"]:
+                raise ProtoError("SOUND_OFF")
+            if name not in SFX_CLIPS:
+                raise ProtoError("UNKNOWN_CLIP")
+            SND[0].missing.discard(name)
+            SND[0].play(name, P_BIG + 1)
+            if name in SND[0].missing:
+                raise ProtoError("CLIP_MISSING:" + name)
+            return "OK:TEST=" + name
         raise ProtoError("UNKNOWN_CMD")
     if head == "SYS" and sub == "BOOTSEL":
         print("OK:REBOOTING_BOOTSEL")
@@ -1978,6 +2110,7 @@ def main():
     usb_pending, uart_pending = [""], [""]
     _app_seen[0] = time.ticks_add(time.ticks_ms(), -APP_TIMEOUT_MS - 1)
     _uptime[1] = time.ticks_ms()
+    _attract_sfx[0] = time.ticks_add(time.ticks_ms(), -ATTRACT_SOUND_MS + 5_000)   # first jingle 5 s after power-up
 
     def usb_read():
         s = ""
@@ -2056,6 +2189,8 @@ def main():
                 report(REELS)       # tells the app about cabinet buttons too
             if PAY[0]:
                 PAY[0].update()
+            if SND[0]:
+                SND[0].update()
             if pach:
                 _game.update()
             # DIAG round over: check for a line-up, otherwise calm the lights down.
@@ -2066,8 +2201,12 @@ def main():
                 else:
                     lights_event("idle")
             draw_frame()
+            if SND[0]:
+                SND[0].update()     # again: a long LED frame must not starve the sound
             time.sleep_ms(LOOP_MS)
     except KeyboardInterrupt:
+        if SND[0]:
+            SND[0].close()
         outputs_off()
         print("Stopped.")
 

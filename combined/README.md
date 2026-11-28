@@ -22,6 +22,7 @@ RP2040 PWM slices (slice = GP ÷ 2, so GP0+GP1 or GP2+GP3 are refused), and GP23
 | Spin LEVER / spin button (`BS`) | **GP3** and G |
 | MAX BET button | **GP1** and G |
 | RESET / door-key switch | **GP5** and G |
+| Sound out (`AUD`) | **GP14** → 4.7 kΩ → amp L input (1 kΩ and 10 nF from L to GND), see *Cabinet sound* below |
 | LED strip DIN | **GP15** → 74AHCT125 level shifter → 330 Ω → strip DIN (a short wire straight from GP15 often works for a bench test) |
 | Servo red (+) and LED strip 5V | **+5V of the separate supply**, never the Pico's 3V3 |
 | Servo brown (−), LED strip GND, supply − | joined together and to a Pico **G** pin |
@@ -32,6 +33,61 @@ If the Pico still has an old `pins.json` with servos on GP0/GP1/GP2, it is refus
 **Power:** one 5 V supply can feed both. 100 LEDs at the 35% brightness cap draw about 2 A and three MG90S servos can spike past 1 A,
 so use **5 V, 6 A or more**, with a 1000 µF capacitor at the strip input and a 470-1000 µF capacitor across the servo rail.
 Inject power at both ends of a long strip.
+
+## Cabinet sound
+
+The sound effects come out of the **cabinet speaker**, not the phone. `sound.py` plays the clips in `sfx/` (8 kHz mono
+16-bit WAV, 20 clips, 342 KB on the Pico's flash) as PWM audio on one pin: a 122 kHz PWM carrier with 1024 levels,
+fed by DMA at 8000 samples a second, so the reels, buttons and LEDs never wait on it. A filter turns it into a normal
+line-level signal for the amp. This cabinet has an XH-A232 stereo class-D board (TPA3110 type) on 12 V from an
+MT3608 boost converter. A plain PWM tone from GP14 through about 600 Ω has played through it on the real cabinet.
+
+**As wired now:** GP14 through ~600 Ω (or a straight wire) to the amp's **L input**, Pico GND to the **middle (ground)**
+input pin. The amp is very loud, so the firmware volume starts at 3 of 10.
+
+```
+GP14 ───────────────► amp L input
+Pico GND ───────────► amp input ground (middle pin)
+12 V adapter ───────► amp VCC / GND          speaker ──► L+ and L− only
+```
+
+- The PWM carrier is 122 kHz (1024 levels at 125 MHz), well above hearing, so the amp's own input stage and
+  the speaker don't reproduce it. The pin still swings the full 3.3 V, so the **volume starts at 3 of 10**. Turn it
+  up a step at a time on the app's Cabinet sound card. If it distorts, go back down or turn the amp's own knob down.
+- **Never tie L− or R− to ground** (or to each other): a class-D (BTL) output has no ground side, and shorting it
+  can kill the amp. The speaker goes across L+ and L− only.
+- Want both channels? Wire R input to the same pin as L input.
+- The sound pin must not share a PWM slice with a servo (GP14 is slice 7; the servos use 0-2). `Not used` turns sound off.
+
+**Better, when you have the parts** (cleaner sound, less hiss, less chance of a whine): put a 4.7 kΩ resistor in
+the GP14 wire, and a 1 kΩ resistor and a 10 nF capacitor each from the L input to ground. That brings the level down
+to about 0.6 V and filters out the carrier. Then the volume can go higher.
+
+```
+GP14 ──[ 4.7 kΩ ]──┬──────────┬──────► amp L input
+                [ 1 kΩ ]   [ 10 nF ]
+Pico GND ──────────┴──────────┴──────► amp input ground
+```
+
+Which clip plays when (only one plays at a time; a higher-priority clip cuts off a lower one, results wait for the
+reel-stop click):
+
+| Event | Clip |
+|---|---|
+| BET from a free token / from the credit meter / MAX BET | `coin_drop` / `coin_clink2` / `coin_rattle` |
+| Lever with no bet | `error_beep` (also every `ERR:` reply) |
+| Lever (spin) | `reel_start`, then `reel_tick` looping while reels spin |
+| STOP 1 / 2 / 3 | `reel_stop_1` / `reel_stop_2` / `reel_stop_3` (`reel_tick2` on the last reel of a "reach") |
+| All reels stopped in Diagnostic Mode | `reels_stopped` |
+| Loss / near miss (reach, or two the same on the line) | `loss_tone` / `near_miss` |
+| Win / bonus-game win | `small_win` / `payout_chime` |
+| REGULAR bonus / BIG bonus | `bonus_fanfare` / `jackpot_siren` |
+| CASH OUT, payout show, hopper | `payout_shower` |
+| RESET key, odds change, volume change | `button_click` |
+| Idle in attract | `attract_loop` 5 s after power-up, then every 2 minutes (`ATTRACT_SOUND_MS`, 0 = never) |
+
+Protocol: `SND:ON`, `SND:OFF`, `SND:VOL:<0-10>`, `SND:TEST:<clip>`, `SND:STOP`; `GET:STATE` adds
+`SND=<0|1>,VOL=<0-10>,AUDIO=<OK|OFF|NOPIN|NOFILES>`. On/off and volume are saved with the other settings by `CFG:SAVE`.
 
 ## Load it
 
@@ -148,6 +204,11 @@ is mapped on a curve (`SLOWEST_US` at 1%, the reel's max trim at 100%). 50% is a
 The payout and the pachislo credits are novelty effects only: no real gambling or money.
 
 ## Status
+
+Firmware 2.1.0 adds cabinet sound. The player (`sound.py`) was checked in a desktop simulation: clips come out
+sample-for-sample, priorities, queueing and loops behave, and it starts within 64 ms. It **has not been run on a Pico or
+heard through your amp yet**: the PWM/DMA register setup and the amp wiring are the parts to check first.
+
 
 Firmware 2.0.0 (config.json, service protocol, PWM-slice checks, PIO/DMA LEDs, non-blocking payout wiggle) was checked
 in a computer simulation of the Pico: protocol replies, config save/reload/checksum, pin validation, DIAG timeout and
