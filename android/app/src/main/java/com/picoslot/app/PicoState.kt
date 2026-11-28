@@ -69,6 +69,7 @@ data class PicoState(
     val soundOn: Boolean? = null,     // null: firmware before 2.1.0 (no cabinet sound)
     val volume: Int = 2,              // 0-10
     val audio: String? = null,        // OK, OFF, NOPIN (no sound pin), NOFILES (sound.py missing)
+    val attractSound: Boolean? = null, // idle jingle every 2 min; null: firmware before 2.1.4
 ) {
     companion object {
         /** "STATE:MODE=DIAG,LEDS=200,...,PINS=0,2,4,...,TRIMS=1050,1950,1500,...": values without "=" belong to the key before. */
@@ -97,6 +98,7 @@ data class PicoState(
                 soundOn = fields["SND"]?.firstOrNull()?.let { it == "1" },
                 volume = fields["VOL"]?.firstOrNull()?.toIntOrNull() ?: 2,
                 audio = fields["AUDIO"]?.firstOrNull(),
+                attractSound = fields["ATR"]?.firstOrNull()?.let { it == "1" },
             )
         }.getOrNull()
     }

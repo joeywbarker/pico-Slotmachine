@@ -78,6 +78,7 @@ class MainActivity : Activity() {
     private lateinit var meter: TextView
     private lateinit var presetBox: LinearLayout
     private lateinit var soundToggle: Button
+    private lateinit var attractToggle: Button
     private lateinit var soundBar: SeekBar
     private lateinit var soundLabel: TextView
     private lateinit var soundNote: TextView
@@ -252,6 +253,12 @@ class MainActivity : Activity() {
                 ui.postDelayed(refresh, 300)
             }.also { controls += it }
             c.addView(soundToggle, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
+            attractToggle = plainButton("Attract jingle: —") {
+                val on = state?.attractSound ?: return@plainButton toast("Tap Install controller first: this Pico's program can't switch the jingle off.")
+                send(if (on) "SND:ATTRACT:OFF" else "SND:ATTRACT:ON")
+                ui.postDelayed(refresh, 300)
+            }.also { controls += it }
+            c.addView(attractToggle, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
             soundLabel = label("")
             c.addView(soundLabel, lp(top = 12))
             soundBar = SeekBar(this).apply { max = 10; progress = 2 }
@@ -871,6 +878,11 @@ class MainActivity : Activity() {
         val on = s.soundOn
         soundToggle.text = when (on) { true -> "Sound: ON (tap to mute)"; false -> "Sound: OFF (tap to turn on)"; null -> "Sound: not in this program" }
         soundToggle.setBackgroundResource(if (on == true) R.drawable.bg_button_primary else R.drawable.bg_button_ghost)
+        attractToggle.text = when (s.attractSound) {
+            true -> "Attract jingle every 2 min: ON (tap to turn off)"
+            false -> "Attract jingle every 2 min: OFF (tap to turn on)"
+            null -> "Attract jingle: always on in this program"
+        }
         if (soundBar !in dragging) { soundBar.progress = s.volume; soundLabel.text = "Volume · ${s.volume} / 10" }
         soundNote.text = when {
             on == null -> "The Pico runs firmware without sound. Tap Install controller (Diagnostics tab) to add it."
