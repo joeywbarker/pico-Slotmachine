@@ -39,9 +39,11 @@ Inject power at both ends of a long strip.
 The sound effects come out of the **cabinet speaker**, not the phone. `sound.py` plays the clips in `sfx/` (8 kHz mono
 16-bit WAV, 20 clips, 342 KB on the Pico's flash) as PWM audio on one pin: a 122 kHz PWM carrier with 1024 levels,
 fed by DMA at 8000 samples a second, so the reels, buttons and LEDs never wait on it. A filter turns it into a normal
-line-level signal for the amp. This cabinet has a stereo TPA3110-type class-D board on a 12 V adapter.
+line-level signal for the amp. This cabinet has an XH-A232 stereo class-D board (TPA3110 type) on 12 V from an
+MT3608 boost converter. A plain PWM tone from GP14 through about 600 Ω has played through it on the real cabinet.
 
-**As wired now (no parts):** GP14 straight to the amp's **L input**, Pico GND to the **middle (ground)** input pin.
+**As wired now:** GP14 through ~600 Ω (or a straight wire) to the amp's **L input**, Pico GND to the **middle (ground)**
+input pin. The amp is very loud, so the firmware volume starts at 3 of 10.
 
 ```
 GP14 ───────────────► amp L input
