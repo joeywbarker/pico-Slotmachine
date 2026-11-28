@@ -114,7 +114,7 @@ class SlotLink private constructor(
                 check(err)
                 out.lines().forEach { ln -> ln.trim().split(" ").takeIf { it.size == 2 }?.let { sizes["$d/${it[0]}"] = it[1].toLongOrNull() ?: -1 } }
             }
-            val todo = files.filter { (path, bytes) -> force || path.endsWith(".py") || sizes[path] != bytes.size.toLong() }
+            val todo = files.filter { (path, bytes) -> force || path.endsWith(".py") || path.endsWith(".mpy") || sizes[path] != bytes.size.toLong() }
             val total = todo.sumOf { it.second.size }.coerceAtLeast(1)
             var sent = 0
             for ((path, bytes) in todo) {

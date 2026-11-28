@@ -36,7 +36,7 @@ android {
     }
 
     // The one-Pico controller program ships inside the app, so "Install controller" always matches this repo.
-    sourceSets["main"].assets.srcDirs("../../combined")
+    sourceSets["main"].assets.srcDirs("../../combined", "build/generated/picoAssets")   // slot.mpy: made by CI
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

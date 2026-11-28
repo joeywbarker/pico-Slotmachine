@@ -28,6 +28,18 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # main.py is ~90 KB: too big for MicroPython to compile in the Pico's RAM (MemoryError on boot).
+      # Precompile it to slot.mpy here (mpy-cross matches the MicroPython 1.29 on the Pico); the app installs
+      # slot.mpy plus a tiny main.py that imports it.
+      - name: Precompile the Pico program
+        run: |
+          pip install mpy-cross==1.29.0.post2
+          mkdir -p app/build/generated/picoAssets
+          mpy-cross -s slot.py -o app/build/generated/picoAssets/slot.mpy ../combined/main.py
+          ls -l app/build/generated/picoAssets
       - name: Build
         run: ./gradlew --no-daemon assembleRelease -PbuildNumber=${{ github.run_number }}
       - name: Rename APK
