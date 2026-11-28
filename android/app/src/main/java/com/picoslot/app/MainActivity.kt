@@ -275,7 +275,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(dp(52), dp(44)).apply { marginStart = dp(8) })
             c.addView(line, lp(top = 10))
             c.addView(label("Carrier (pick the one that whistles least on your amp; Save to Pico Flash keeps it)"), lp(top = 12))
-            grid(c, listOf("488 kHz" to "SND:PWM:8", "244 kHz" to "SND:PWM:9", "122 kHz" to "SND:PWM:10"), cols = 3)
+            grid(c, listOf("122 kHz (clearest)" to "SND:PWM:10", "244 kHz" to "SND:PWM:9", "488 kHz" to "SND:PWM:8"), cols = 3)
         }
 
         // Pachislo game (STANDALONE)
@@ -1199,7 +1199,7 @@ class MainActivity : Activity() {
         private const val TRIM_MIN = 400
         private const val TRIM_MAX = 2600
         /** FW_VERSION in the combined/main.py this app ships. */
-        private const val BUNDLED_FW = "2.1.2"
+        private const val BUNDLED_FW = "2.1.3"
         private val SOUND_CLIPS = listOf(
             "jackpot_siren", "bonus_fanfare", "small_win", "payout_chime", "payout_shower", "near_miss", "loss_tone",
             "reel_start", "reel_tick", "reel_tick2", "reel_stop_1", "reel_stop_2", "reel_stop_3", "reels_stopped",
