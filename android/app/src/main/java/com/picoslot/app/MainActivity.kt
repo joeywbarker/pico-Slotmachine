@@ -227,7 +227,8 @@ class MainActivity : Activity() {
     }
 
     private fun send(command: String) {
-        val l = link ?: return
+        val l = link ?: return log("Not connected. Tap Connect.")
+        log("> $command")
         worker.execute {
             try { l.send(command) } catch (e: Exception) { runOnUiThread { log("Send failed: ${e.message}") } }
         }
