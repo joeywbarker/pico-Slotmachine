@@ -2,7 +2,16 @@
 
 Service, calibration and diagnostics console for the one-Pico slot machine (3 servo reels + LED light show) over USB-C.
 
-## What's new (slot firmware 2.2.1): the program starts again
+## What's new (slot firmware 2.2.2): no more echoing sounds
+
+- Sounds played 3-4 times in a row ("dit dit dit"). The game prints a line for every button and result. When the
+  phone holds the USB port open but isn't reading (for example, the app was closed with the cable still in), each
+  print made the Pico wait up to half a second. The sound player then replayed its last 128 ms of sound until the
+  game caught up.
+- The Pico now prints only while the app (or Thonny) is talking to it, so it never waits on the USB cable.
+  Tap **Install controller** once.
+
+## Slot firmware 2.2.1: the program starts again
 
 - 2.2.0 didn't start after Install controller: the Pico showed `MemoryError: memory allocation failed` and stopped at
   the `>>>` prompt. The program had grown to about 90 KB, too big for MicroPython to compile in the Pico's RAM.

@@ -52,6 +52,18 @@ import os
 import machine
 import neopixel
 import json
+import builtins
+
+PRINT_WINDOW_MS = 10_000   # print only while a USB host has sent a line in the last 10 s
+
+
+def print(*args, **kw):
+    """Only prints while the app (or Thonny) is talking to the Pico. A USB print waits up to 500 ms when a host
+    holds the port open but isn't reading (phone app closed with the cable still in). That froze the main loop,
+    so the sound DMA replayed its 128 ms buffer 3-4 times ("dit dit dit") and the reels/LEDs hiccuped."""
+    seen = globals().get("_app_seen")
+    if seen is None or time.ticks_diff(time.ticks_ms(), seen[0]) < PRINT_WINDOW_MS:
+        builtins.print(*args, **kw)
 
 try:
     import rp2
@@ -72,7 +84,7 @@ try:
 except Exception:
     _poll = None
 
-FW_VERSION = "2.2.1"
+FW_VERSION = "2.2.2"
 VERSION = 5              # older apps check this with "ping" -> "HELLO picoslot 5"
 
 # "continuous" = 360 degree MG90S (spins forever, no position control)

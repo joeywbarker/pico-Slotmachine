@@ -1552,7 +1552,7 @@ class MainActivity : Activity() {
         private const val TRIM_MIN = 400
         private const val TRIM_MAX = 2600
         /** FW_VERSION in the combined/main.py this app ships. */
-        private const val BUNDLED_FW = "2.2.1"
+        private const val BUNDLED_FW = "2.2.2"
         private val SOUND_CLIPS = listOf(
             "jackpot_siren", "bonus_fanfare", "small_win", "payout_chime", "payout_shower", "near_miss", "loss_tone",
             "reel_start", "reel_tick", "reel_tick2", "reel_stop_1", "reel_stop_2", "reel_stop_3", "reels_stopped",
