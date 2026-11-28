@@ -2,15 +2,21 @@
 #
 # Plays the 8 kHz mono 16-bit WAV clips in sfx/ on the Pico's flash out of ONE GPIO as PWM audio
 # (default GP14) into the cabinet amp's L input, Pico GND to the amp's input ground.
-# Direct wire works: the 122 kHz carrier is far above hearing and the amp's input stage. Keep the
-# volume low (default 3 of 10) because the pin swings the full 3.3 V. Better, when parts are at hand:
+# Direct wire: keep the volume low (default 2 of 10) because the pin swings the full 3.3 V. Better,
+# when parts are at hand:
 #   GP14 -- 4.7 kohm --+-----------> amp L input
 #                      |      |
 #                   1 kohm  10 nF          (~0.6 V line level, ~19 kHz low-pass)
 #                      |      |
 #   Pico GND ----------+------+----> amp input ground
 
-# How it plays without stalling the game: the PWM runs at 122 kHz with 1024 levels, and one DMA
+# Carrier: a class-D amp (XH-A232 / TPA3110, ~300 kHz switching clock) beats against a PWM carrier
+# and whistles, so the default carrier is 488 kHz (8-bit, 256 levels), above the amp's own clock, and
+# the line is held at 0 V (no carrier at all) whenever nothing has played for IDLE_HOLD_S. It ramps up
+# to mid level over 128 ms before a sound and back down after, so there is no thump.
+# SND:PWM:<8|9|10> picks 488 / 244 / 122 kHz live if one of the others sounds cleaner on your amp.
+#
+# How it plays without stalling the game: the PWM runs at the carrier rate, and one DMA
 # channel, paced by a DMA timer at the clip's sample rate, copies levels from a 2 KB ring buffer
 # into the PWM compare register. update() (called from the main loop) refills whichever half of the
 # ring the DMA is not reading, 512 samples (64 ms) at a time, converted by a viper function.
@@ -24,8 +30,9 @@ import rp2
 import uctypes
 
 SFX_DIR = "sfx/"
-WRAP = 1023                  # PWM levels 0..1023 -> 125 MHz / 1024 = 122 kHz carrier
-MID = 512                    # silence (the line sits at half of 3.3 V; the coupling cap removes it)
+DEFAULT_BITS = 8             # PWM resolution: 8 -> 488 kHz, 9 -> 244 kHz, 10 -> 122 kHz carrier at 125 MHz
+RAMP = 1024                  # samples (128 ms) to bring the line between 0 V and mid level
+IDLE_HOLD_S = 8              # keep the carrier at mid this long after the last sound, then switch it off
 HALF = 512                   # samples per half of the ring buffer
 RING_BYTES = HALF * 4        # two halves of 16-bit levels = 2048 bytes
 RING_BITS = 11               # 2 ** 11 = 2048: the DMA read address wraps inside the ring
@@ -35,26 +42,43 @@ DMA_TIMER0 = 0x50000000 + (0x440 if _RP2350 else 0x420)
 TREQ_TIMER0 = 0x3B
 # Volume 0-10 -> scale (256 = full scale). Roughly even steps to the ear.
 VOL_SCALE = (0, 4, 8, 14, 22, 34, 50, 72, 105, 160, 256)
-DEFAULT_VOLUME = 3
+DEFAULT_VOLUME = 2
 
 
 @micropython.viper
-def _convert(src, dst, n: int, vol: int):
-    """n signed 16-bit samples in src -> PWM levels in dst, scaled by vol/256."""
+def _convert(src, dst, n: int, vol: int, mid: int, shift: int):
+    """n signed 16-bit samples in src -> PWM levels mid +- mid in dst, scaled by vol/256."""
     s = ptr16(src)
     d = ptr16(dst)
+    top = mid + mid - 2
     i = 0
     while i < n:
         v = int(s[i])
         if v & 0x8000:
             v -= 0x10000
-        v = 512 + ((v * vol) >> 14)
+        v = v * vol
+        if v < 0:                     # shift the magnitude so the result never depends on signed >>
+            v = mid - ((0 - v) >> shift)
+        else:
+            v = mid + (v >> shift)
         if v < 1:
             v = 1
-        elif v > 1022:
-            v = 1022
+        elif v > top:
+            v = top
         d[i] = v
         i += 1
+
+
+@micropython.viper
+def _ramp(dst, start: int, n: int, r0: int, step: int, mid: int):
+    """Levels mid * r / RAMP for r = r0, r0 + step, ... (step +1 up, -1 down)."""
+    d = ptr16(dst)
+    k = 0
+    r = r0
+    while k < n:
+        d[start + k] = (mid * r) >> 10
+        r += step
+        k += 1
 
 
 @micropython.viper
@@ -104,7 +128,7 @@ class Sound:
     so a reel tick never cuts off the jackpot siren. Up to three clips can be queued to follow;
     playing a clip straight away (not queued) drops the queue."""
 
-    def __init__(self, pin, volume=DEFAULT_VOLUME, on=True, rate=8000):
+    def __init__(self, pin, volume=DEFAULT_VOLUME, on=True, rate=8000, bits=DEFAULT_BITS):
         self.pin = pin
         self.volume = volume
         self.on = on
@@ -125,15 +149,14 @@ class Sound:
         self.pwm = PWM(Pin(pin))
         self.pwm.freq(100_000)
         s = (pin >> 1) & 7                           # PWM slice of GP0-GP29
-        sl = PWM_BASE + 0x14 * s
-        mem32[sl + 0x04] = 1 << 4                    # DIV = 1.0
-        mem32[sl + 0x10] = WRAP                      # TOP
-        self.cc = sl + 0x0C
-        # Ease the line up to MID (~30 ms) so power-up doesn't pop, then the ring holds silence.
-        for lvl in range(0, MID + 1, 16):
-            mem32[self.cc] = lvl | (lvl << 16)
-            time.sleep_ms(1)
-        _fill(self.ring, 0, HALF * 2, MID)
+        self.slice = PWM_BASE + 0x14 * s
+        mem32[self.slice + 0x04] = 1 << 4            # DIV = 1.0
+        self.cc = self.slice + 0x0C
+        mem32[self.cc] = 0                           # line at 0 V: no carrier until a sound plays
+        self.set_bits(bits)
+        self.ramp = 0                                # 0 = line at 0 V ... RAMP = line at mid level
+        self.idle = 0                                # silent samples since the last sound
+        _fill(self.ring, 0, HALF * 2, 0)
         self.dma = rp2.DMA()
         self._set_rate(rate)
         self.ctrl = self.dma.pack_ctrl(size=1, inc_read=True, inc_write=False, ring_size=RING_BITS,
@@ -182,6 +205,17 @@ class Sound:
         self._close()
         self.next = []
 
+    def set_bits(self, bits):
+        """PWM resolution 8, 9 or 10 bits (488 / 244 / 122 kHz carrier at 125 MHz)."""
+        self.bits = max(8, min(10, bits))
+        self.mid = 1 << (self.bits - 1)
+        self.shift = 24 - self.bits                  # 32767 * 256 >> shift = mid
+        mem32[self.slice + 0x10] = (1 << self.bits) - 1   # TOP
+        self.ramp = min(getattr(self, "ramp", 0), RAMP)
+
+    def carrier_khz(self):
+        return machine_freq() // (1 << self.bits) // 1000
+
     def set_volume(self, v):
         self.volume = max(0, min(10, v))
 
@@ -229,11 +263,17 @@ class Sound:
     def _refill(self, half):
         dst = self.ring[half * HALF * 2:(half + 1) * HALF * 2]
         done = 0
+        while done < HALF and self.f and self.ramp < RAMP:      # bring the line up before a sound
+            n = min(HALF - done, RAMP - self.ramp)
+            _ramp(dst, done, n, self.ramp, 1, self.mid)
+            self.ramp += n
+            done += n
         while done < HALF and self.f:
+            self.idle = 0
             want = min(HALF - done, self.left)
             got = self.f.readinto(memoryview(self.scratch)[:want * 2]) // 2 if want else 0
             if got:
-                _convert(self.scratch, dst[done * 2:], got, VOL_SCALE[self.volume])
+                _convert(self.scratch, dst[done * 2:], got, VOL_SCALE[self.volume], self.mid, self.shift)
                 done += got
                 self.left -= got
             if self.left <= 0 or not got:
@@ -249,8 +289,20 @@ class Sound:
                         break
                 else:
                     self._close()
-        if done < HALF:
-            _fill(dst, done, HALF - done, MID)
+        hold = IDLE_HOLD_S * (self.rate or 8000)
+        while done < HALF:                                     # nothing playing
+            if self.ramp >= RAMP and self.idle < hold:         # stay at mid for a while
+                n = min(HALF - done, hold - self.idle)
+                _fill(dst, done, n, (self.mid * RAMP) >> 10)
+                self.idle += n
+            elif self.ramp > 0:                                # then ease down to 0 V
+                n = min(HALF - done, self.ramp)
+                _ramp(dst, done, n, self.ramp, -1, self.mid)
+                self.ramp -= n
+            else:                                              # 0 V: no carrier, no whistle
+                n = HALF - done
+                _fill(dst, done, n, 0)
+            done += n
 
 
 def machine_freq():
