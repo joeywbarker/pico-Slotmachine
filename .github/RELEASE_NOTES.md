@@ -2,7 +2,14 @@
 
 Service, calibration and diagnostics console for the one-Pico slot machine (3 servo reels + LED light show) over USB-C.
 
-## What's new (slot firmware 2.1.4): volume on the cabinet
+## What's new (slot firmware 2.1.5): who started that game?
+
+- The cabinet played rounds by itself (BET 3, LEVER, STOP, RESULT). Every game action now prints its source in the
+  console: `BTN BET GP6` / `BTN BET GP6 held` for a cabinet button, `CMD maxbet` for a command over USB. Next time it
+  happens, the console names the exact pin or command.
+- Includes everything in 2.1.4 below. Tap **Install controller** so the Pico gets firmware 2.1.5.
+
+## Slot firmware 2.1.4: volume on the cabinet
 
 - **VOLUME + / − buttons:** wire a button from **GP12** to GND (louder) and one from **GP13** to GND (quieter). Each press
   moves the volume one step (0-10) and clicks so you can hear the level.
@@ -72,4 +79,4 @@ to ground for cleaner sound.
 ## Install
 
 1. Download the **.apk** below (under *Assets*) and open it. It installs over the old version.
-2. Plug in the Pico, then on the **Diagnostics** tab tap **Install controller on the Pico** (slot firmware 2.1.4).
+2. Plug in the Pico, then on the **Diagnostics** tab tap **Install controller on the Pico** (slot firmware 2.1.5).

@@ -62,7 +62,7 @@ try:
 except Exception:
     _poll = None
 
-FW_VERSION = "2.1.4"
+FW_VERSION = "2.1.5"
 VERSION = 5              # older apps check this with "ping" -> "HELLO picoslot 5"
 
 # "continuous" = 360 degree MG90S (spins forever, no position control)
@@ -965,6 +965,7 @@ class Button:
 
     def __init__(self, pin_no, evt=None):
         self.pin = Pin(pin_no, Pin.IN, Pin.PULL_UP) if pin_no is not None else None
+        self.pin_no = pin_no
         self.evt = evt
         self.stable = self.pin.value() if self.pin else 1
         self.last_raw = self.stable
@@ -987,6 +988,8 @@ class Button:
             self.hold_fired = False
             if self.evt and _mode_now[0] == "app":
                 print("EVT:BTN:%s:%d" % (self.evt, 1 if raw == 0 else 0))
+            elif raw == 0 and self.evt:
+                print("BTN %s GP%d" % (self.evt, self.pin_no))   # says which input started a game action
             return raw == 0          # 0 = pressed (pulled to GND)
         return False
 
@@ -995,6 +998,8 @@ class Button:
         if self.down_at is None or self.hold_fired or time.ticks_diff(time.ticks_ms(), self.down_at) < ms:
             return False
         self.hold_fired = True
+        if self.evt:
+            print("BTN %s GP%d held" % (self.evt, self.pin_no))
         return True
 
 
@@ -1898,6 +1903,7 @@ def _protocol(head, sub, parts):
     if head in ("SPIN", "STOP"):
         i = _reel_arg(sub)
         if game:                                   # STANDALONE: the app's buttons play the game
+            print("CMD", ":".join(parts))
             if head == "SPIN":
                 if not game.bet and not game.bonus_left:
                     game.add_bet(1)
@@ -2074,6 +2080,9 @@ def command(word, reels, start, stop, payout):
     err = None
     if cmd == "hb":                  # app heartbeat: only keeps app mode alive
         return
+    if game and cmd in ("spin", "start", "spinall", "startall", "lever", "stop", "stopall", "stop1", "stop2",
+                        "stop3", "spin1", "spin2", "spin3", "start1", "start2", "start3", "bet", "maxbet", "cashout"):
+        print("CMD", cmd)            # says a game action came over USB, not from a cabinet button
     if game and cmd in ("spin", "start", "spinall", "startall", "lever"):
         game.lever()
     elif game and cmd in ("stop", "stopall"):
