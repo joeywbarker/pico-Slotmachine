@@ -23,6 +23,8 @@ RP2040 PWM slices (slice = GP ÷ 2, so GP0+GP1 or GP2+GP3 are refused), and GP23
 | MAX BET button | **GP1** and G |
 | RESET / door-key switch | **GP5** and G |
 | Sound out (`AUD`) | **GP14** → 4.7 kΩ → amp L input (1 kΩ and 10 nF from L to GND), see *Cabinet sound* below |
+| Volume + / − (`VOLUP`, `VOLDN`) | **GP12** / **GP13**, each a button to GND (firmware 2.1.4) |
+| Volume knob (`KNOB`) | optional: 10k-50k pot, ends to 3V3 and GND, wiper to **GP26, GP27 or GP28**. Set it in the app's pin mapper (off by default) |
 | LED strip DIN | **GP15** → 74AHCT125 level shifter → 330 Ω → strip DIN (a short wire straight from GP15 often works for a bench test) |
 | Servo red (+) and LED strip 5V | **+5V of the separate supply**, never the Pico's 3V3 |
 | Servo brown (−), LED strip GND, supply − | joined together and to a Pico **G** pin |
@@ -210,6 +212,9 @@ is mapped on a curve (`SLOWEST_US` at 1%, the reel's max trim at 100%). 50% is a
 The payout and the pachislo credits are novelty effects only: no real gambling or money.
 
 ## Status
+
+Firmware 2.1.4 adds cabinet volume buttons (GP12 / GP13) and an optional volume knob on an analog pin. They change the
+same volume as the app; the knob only takes over when it's turned. Not yet run on the cabinet.
 
 Firmware 2.1.3: sound plays on the cabinet (2.1.2) but was quiet and hissy. 2.1.3 adds 2x interpolated output and
 makes 122 kHz the default carrier. Checked in the desktop simulation; not yet heard on the cabinet.

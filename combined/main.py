@@ -18,12 +18,12 @@
 #   MODE:<STANDALONE|DIAG>     SPIN:<ALL|1|2|3>     STOP:<ALL|1|2|3>     JOG:<1|2|3>:<delta_us>
 #   LED:PRESET:<id>            LED:BRI:<0-255>      LED:TEST:<RED|GREEN|BLUE|WALK|OFF>
 #   CFG:LEDS:<1-300>           CFG:TRIM:<1|2|3>:<min_us>,<max_us>,<stop_us>
-#   CFG:PINS:S1=<g>,S2=<g>,S3=<g>,LED=<g>,B1=<g>,B2=<g>,B3=<g>,BS=<g>   (also BET MAXBET CASH RST MOTOR)
+#   CFG:PINS:S1=<g>,S2=<g>,S3=<g>,LED=<g>,B1=<g>,B2=<g>,B3=<g>,BS=<g>   (also BET MAXBET CASH RST MOTOR AUD VOLUP VOLDN KNOB)
 #   CFG:SAVE                   CFG:RESET            SYS:BOOTSEL
 #   SND:ON   SND:OFF   SND:VOL:<0-10>   SND:TEST:<clip name, e.g. jackpot_siren>   SND:STOP
 #   SND:PWM:<8|9|10>           sound carrier 488 / 244 / 122 kHz
 #   SND:DIAG                   PWM / DMA register snapshot for troubleshooting
-# PINS in STATE are in the order S1 S2 S3 LED B1 B2 B3 BS BET MAXBET CASH RST MOTOR AUD (-1 = not used);
+# PINS in STATE are in the order S1 S2 S3 LED B1 B2 B3 BS BET MAXBET CASH RST MOTOR AUD VOLUP VOLDN KNOB (-1 = not used);
 # TRIMS are min,max,stop for reel 1, then 2, then 3. Protocol changes are live at once, but only
 # CFG:SAVE (or CFG:RESET) writes flash.
 #
@@ -61,7 +61,7 @@ try:
 except Exception:
     _poll = None
 
-FW_VERSION = "2.1.3"
+FW_VERSION = "2.1.4"
 VERSION = 5              # older apps check this with "ping" -> "HELLO picoslot 5"
 
 # "continuous" = 360 degree MG90S (spins forever, no position control)
@@ -77,7 +77,7 @@ REEL_DIRECTION = 1       # -1 spins the 360 reels the other way (towards each tr
 PIN_ROLES = (("S1", "servo1"), ("S2", "servo2"), ("S3", "servo3"), ("LED", "led"),
              ("B1", "stop1"), ("B2", "stop2"), ("B3", "stop3"), ("BS", "lever"),
              ("BET", "bet"), ("MAXBET", "maxbet"), ("CASH", "cashout"), ("RST", "reset"), ("MOTOR", "motor"),
-             ("AUD", "audio"))
+             ("AUD", "audio"), ("VOLUP", "volup"), ("VOLDN", "voldn"), ("KNOB", "knob"))
 DEFAULT_PINS = {
     "servo1":   0,   # reel 1 MG90S signal (orange)       PWM slice 0
     "servo2":   2,   # reel 2                             PWM slice 1
@@ -93,7 +93,12 @@ DEFAULT_PINS = {
     "reset":    5,   # door-key reset switch (hold 3 s = change odds level)
     "motor":   11,   # output: novelty hopper motor through a MOSFET/relay
     "audio":   14,   # PWM sound out -> amp L input (direct, or via 4.7k with 1k + 10nF to GND). PWM slice 7.
+    "volup":   12,   # VOLUME + button (to GND)
+    "voldn":   13,   # VOLUME - button (to GND)
+    "knob":  None,   # optional volume knob: pot wiper on GP26, GP27 or GP28 (pot ends to 3V3 and GND)
 }
+KNOB_PINS = (26, 27, 28)    # the ADC pins
+NEW_PINS = ("audio", "volup", "voldn", "knob")   # added after the first pin maps were saved
 RESERVED_PINS = (23, 24, 25)
 REQUIRED_PINS = ("servo1", "servo2", "servo3", "led")
 KEY_FOR = dict((n, k) for k, n in PIN_ROLES)
@@ -120,6 +125,8 @@ def pin_error(p):
         if v in seen:
             return "DUPLICATE_PIN:GP%d" % v
         seen[v] = n
+    if p.get("knob") is not None and p["knob"] not in KNOB_PINS:
+        return "KNOB_NOT_ADC:GP%d" % p["knob"]
     slices = {}
     for n in ("servo1", "servo2", "servo3", "audio"):
         if p.get(n) is None:
@@ -225,8 +232,9 @@ def load_config():
     if isinstance(p, dict):
         merged = dict(DEFAULT_PINS)
         merged.update(dict((k, v) for k, v in p.items() if k in DEFAULT_PINS))
-        if "audio" not in p and merged["audio"] in p.values():
-            merged["audio"] = None         # map saved before sound existed already uses that GP
+        for n in NEW_PINS:
+            if n not in p and merged[n] is not None and merged[n] in p.values():
+                merged[n] = None           # map saved before this pin existed already uses that GP
         err = pin_error(merged)
         if err:
             print("CONFIG: saved pin map refused (%s), using the default pins" % err)
@@ -987,6 +995,43 @@ class Button:
         return True
 
 
+class VolumeKnob:
+    """Pot on an ADC pin. Reports a new volume 0-10 only when the knob is actually turned (with a
+    little hysteresis), so a volume set from the app or the buttons stays until someone moves it."""
+
+    def __init__(self, pin_no):
+        self.adc = machine.ADC(Pin(pin_no))
+        self.next_at = time.ticks_ms()
+        self.pos = None              # last position, in tenths of a volume step
+
+    def poll(self):
+        """None, or the volume 0-10 the knob was just turned to (also once at power-up)."""
+        now = time.ticks_ms()
+        if time.ticks_diff(now, self.next_at) < 0:
+            return None
+        self.next_at = time.ticks_add(now, 50)
+        tenths = self.adc.read_u16() * 100 // 65535
+        if self.pos is not None and abs(tenths - self.pos) < 7:
+            return None
+        self.pos = tenths
+        return (tenths + 5) // 10
+
+
+def change_volume(v, click=True):
+    """Volume from the cabinet's buttons or knob: same as the app's SND:VOL."""
+    v = max(0, min(10, v))
+    if v == CFG["volume"]:
+        return
+    CFG["volume"] = v
+    _dirty[0] = True
+    if SND[0]:
+        SND[0].set_volume(v)
+        if click:
+            SND[0].play("button_click", P_BIG)     # so the new level can be heard
+    if _mode_now[0] == "app":
+        print("EVT:VOL:%d" % v)
+
+
 class Servo:
     def __init__(self, pin_no):
         self.pin_no = pin_no
@@ -1669,6 +1714,7 @@ REELS = []                         # the three reels (same list object for the w
 BTN = {}                           # internal pin name -> Button
 PAY = [None]                       # Payout
 SND = [None]                       # sound.Sound, or None when there is no audio pin / sound.py
+KNOB = [None]                      # VolumeKnob, or None when no knob pin is set
 _mode_now = ["pachislo"]           # "pachislo" (STANDALONE) or "app" (DIAG) right now
 _app_seen = [0]                    # last time a line arrived over USB
 _round = [False]                   # DIAG: a spin round is in progress
@@ -1690,7 +1736,7 @@ def build_hw():
     REELS[:] = [Reel(i) for i in range(3)]
     BTN.clear()
     for key, name in PIN_ROLES:
-        if name not in ("servo1", "servo2", "servo3", "led", "motor", "audio"):
+        if name not in ("servo1", "servo2", "servo3", "led", "motor", "audio", "knob"):
             BTN[name] = Button(PINS[name], key)
     PAY[0] = Payout(REELS) if PAYOUT_ENABLED else None
     if _game:
@@ -1698,6 +1744,12 @@ def build_hw():
     if SND[0]:
         SND[0].close()
         SND[0] = None
+    KNOB[0] = None
+    if PINS.get("knob") is not None:
+        try:
+            KNOB[0] = VolumeKnob(PINS["knob"])
+        except Exception as e:
+            print("KNOB: off (%s)" % e)
     if sound and PINS.get("audio") is not None:
         try:
             SND[0] = sound.Sound(PINS["audio"], CFG["volume"], CFG["sound_on"], bits=CFG["pwm_bits"])
@@ -2163,6 +2215,14 @@ def main():
             b = BTN
             bet_p, lever_p, max_p = b["bet"].pressed(), b["lever"].pressed(), b["maxbet"].pressed()
             cash_p, reset_p = b["cashout"].pressed(), b["reset"].pressed()
+            if b["volup"].pressed():
+                change_volume(CFG["volume"] + 1)
+            if b["voldn"].pressed():
+                change_volume(CFG["volume"] - 1)
+            if KNOB[0]:
+                kv = KNOB[0].poll()
+                if kv is not None:
+                    change_volume(kv, click=False)
             stops = [b["stop1"].pressed(), b["stop2"].pressed(), b["stop3"].pressed()]
             payout = PAY[0]
             if pach:
