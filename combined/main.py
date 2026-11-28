@@ -61,7 +61,7 @@ try:
 except Exception:
     _poll = None
 
-FW_VERSION = "2.1.2"
+FW_VERSION = "2.1.3"
 VERSION = 5              # older apps check this with "ping" -> "HELLO picoslot 5"
 
 # "continuous" = 360 degree MG90S (spins forever, no position control)
@@ -140,7 +140,7 @@ DEFAULT_LEDS = 200
 DEFAULT_BRI = 100          # LED brightness cap 0-255 (100 = ~40%), keeps a full-white frame inside the PSU budget
 CONTINUOUS_SPAN_US = 450   # 360 servos: full-speed pulse distance from the stop pulse
 DEFAULT_VOLUME = 2         # cabinet sound 0-10. Low on purpose: GP14 may go straight into the amp's line input
-DEFAULT_PWM_BITS = 8       # sound carrier: 8 = 488 kHz (default, above the class-D amp's clock), 9 = 244, 10 = 122 kHz
+DEFAULT_PWM_BITS = 10      # sound carrier: 10 = 122 kHz (default, clearest on the cabinet with the RC filter), 9 = 244, 8 = 488 kHz
 
 
 def default_trims():

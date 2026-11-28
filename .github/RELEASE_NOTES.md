@@ -2,7 +2,17 @@
 
 Service, calibration and diagnostics console for the one-Pico slot machine (3 servo reels + LED light show) over USB-C.
 
-## What's new: Python mode
+## What's new (slot firmware 2.1.3): cleaner cabinet sound
+
+- Less hiss: the Pico now plays the clips at 16 kHz, smoothing between the 8 kHz samples, instead of holding each
+  sample in a "staircase" that came out as fuzz and crackle.
+- The sound carrier now starts at **122 kHz**, which sounded clearest on the cabinet with the RC filter (GP14 → ~600 Ω
+  → amp L, 22 nF L → G). The other carriers are still on the Cabinet sound card.
+- Less hiss from parts: two more 22 nF caps from L to G (three in parallel) cut the remaining fuzz further, and a
+  470 µF cap across the amp's 12 V input calms noise from the boost module.
+- Tap **Install controller** after updating so the Pico gets firmware 2.1.3.
+
+## Python mode
 
 - **🐍 Python mode** in the serial console (Diagnostics tab): stops the slot program and gives you the Pico's
   MicroPython `>>>` prompt right in the app. Type Python and tap Send (Ctrl-C button to break out of a loop),
@@ -48,4 +58,4 @@ to ground for cleaner sound.
 ## Install
 
 1. Download the **.apk** below (under *Assets*) and open it. It installs over the old version.
-2. Plug in the Pico, then on the **Diagnostics** tab tap **Install controller on the Pico** (slot firmware 2.1.2).
+2. Plug in the Pico, then on the **Diagnostics** tab tap **Install controller on the Pico** (slot firmware 2.1.3).

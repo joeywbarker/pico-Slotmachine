@@ -10,16 +10,19 @@
 #                      |      |
 #   Pico GND ----------+------+----> amp input ground
 
-# Carrier: a class-D amp (XH-A232 / TPA3110, ~300 kHz switching clock) beats against a PWM carrier
-# and whistles, so the default carrier is 488 kHz (8-bit, 256 levels), above the amp's own clock, and
-# the line is held at 0 V (no carrier at all) whenever nothing has played for IDLE_HOLD_S. It ramps up
-# to mid level over 128 ms before a sound and back down after, so there is no thump.
+# Carrier: with the RC filter in place (GP14 -> ~600 ohm -> amp L, 22 nF L to G) the 122 kHz carrier
+# (10-bit, 1024 levels) sounded clearest on the cabinet, so it is the default. Without the filter a
+# class-D amp (~300 kHz clock) can beat against it and whistle; 488 kHz (8-bit) avoids that. The line
+# is held at 0 V (no carrier at all) whenever nothing has played for IDLE_HOLD_S. It ramps up to mid
+# level over 64 ms before a sound and back down after, so there is no thump.
 # SND:PWM:<8|9|10> picks 488 / 244 / 122 kHz live if one of the others sounds cleaner on your amp.
 #
 # How it plays without stalling the game: the PWM runs at the carrier rate, and one DMA
-# channel, paced by a DMA timer at the clip's sample rate, copies levels from a 2 KB ring buffer
-# into the PWM compare register. update() (called from the main loop) refills whichever half of the
-# ring the DMA is not reading, 512 samples (64 ms) at a time, converted by a viper function.
+# channel, paced by a DMA timer at twice the clip's sample rate (16 kHz for the 8 kHz clips), copies
+# levels from a 4 KB ring buffer into the PWM compare register. Every second level is the average of
+# two neighbouring samples (linear interpolation), which takes most of the "staircase" hiss out of
+# 8 kHz playback. update() (called from the main loop) refills whichever half of the ring the DMA is
+# not reading, 1024 levels (64 ms) at a time, converted by a viper function.
 # If the loop is ever late the DMA just replays the old half (a stutter), never random memory.
 
 import time
@@ -30,12 +33,13 @@ import rp2
 import uctypes
 
 SFX_DIR = "sfx/"
-DEFAULT_BITS = 8             # PWM resolution: 8 -> 488 kHz, 9 -> 244 kHz, 10 -> 122 kHz carrier at 125 MHz
-RAMP = 1024                  # samples (128 ms) to bring the line between 0 V and mid level
+DEFAULT_BITS = 10            # PWM resolution: 10 -> 122 kHz (clearest on the cabinet), 9 -> 244, 8 -> 488 kHz at 125 MHz
+RAMP = 1024                  # output levels (64 ms) to bring the line between 0 V and mid level
 IDLE_HOLD_S = 8              # keep the carrier at mid this long after the last sound, then switch it off
-HALF = 512                   # samples per half of the ring buffer
-RING_BYTES = HALF * 4        # two halves of 16-bit levels = 2048 bytes
-RING_BITS = 11               # 2 ** 11 = 2048: the DMA read address wraps inside the ring
+OVERSAMPLE = 2               # output levels per clip sample (interpolated)
+HALF = 1024                  # output levels per half of the ring buffer (64 ms at 16 kHz)
+RING_BYTES = HALF * 4        # two halves of 16-bit levels = 4096 bytes
+RING_BITS = 12               # 2 ** 12 = 4096: the DMA read address wraps inside the ring
 _RP2350 = "RP2350" in sys.implementation._machine
 PWM_BASE = 0x400A8000 if _RP2350 else 0x40050000
 DMA_TIMER0 = 0x50000000 + (0x440 if _RP2350 else 0x420)
@@ -46,12 +50,16 @@ DEFAULT_VOLUME = 2
 
 
 @micropython.viper
-def _convert(src, dst, n: int, vol: int, mid: int, shift: int):
-    """n signed 16-bit samples in src -> PWM levels mid +- mid in dst, scaled by vol/256."""
+def _convert(src, dst, n: int, vol: int, mid: int, shift: int, prev: int) -> int:
+    """n signed 16-bit samples in src -> 2n PWM levels mid +- mid in dst, scaled by vol/256.
+    Each sample is preceded by the average of it and the one before (prev for the first).
+    Returns the last level, to carry into the next call."""
     s = ptr16(src)
     d = ptr16(dst)
     top = mid + mid - 2
+    p = prev
     i = 0
+    j = 0
     while i < n:
         v = int(s[i])
         if v & 0x8000:
@@ -65,8 +73,12 @@ def _convert(src, dst, n: int, vol: int, mid: int, shift: int):
             v = 1
         elif v > top:
             v = top
-        d[i] = v
+        d[j] = (p + v) >> 1
+        d[j + 1] = v
+        p = v
+        j += 2
         i += 1
+    return p
 
 
 @micropython.viper
@@ -140,8 +152,8 @@ class Sound:
         self.loop = False
         self.next = []              # up to 3 (name, prio, loop) to play after the current clip
         self.missing = set()
-        self.scratch = bytearray(HALF * 2)
-        raw = bytearray(RING_BYTES * 2)               # carve a 2 KB-aligned ring out of 4 KB
+        self.scratch = bytearray(HALF // OVERSAMPLE * 2)
+        raw = bytearray(RING_BYTES * 2)               # carve a 4 KB-aligned ring out of 8 KB
         off = (-uctypes.addressof(raw)) & (RING_BYTES - 1)
         self._raw = raw
         self.ring = memoryview(raw)[off:off + RING_BYTES]
@@ -156,7 +168,8 @@ class Sound:
         self.set_bits(bits)
         mem32[self.slice] = 1                        # CSR: EN, free-running, no phase-correct, no invert
         self.ramp = 0                                # 0 = line at 0 V ... RAMP = line at mid level
-        self.idle = 0                                # silent samples since the last sound
+        self.idle = 0                                # silent levels since the last sound
+        self.prev = 0                                # last level written, for interpolation
         _fill(self.ring, 0, HALF * 2, 0)
         self.dma = rp2.DMA()
         self._set_rate(rate)
@@ -168,8 +181,9 @@ class Sound:
     def _set_rate(self, rate):
         if rate == self.rate:
             return
-        y = (machine_freq() + rate // 2) // rate
-        mem32[DMA_TIMER0] = (1 << 16) | min(0xFFFF, y)   # rate = sys_clk * 1 / y
+        out = rate * OVERSAMPLE
+        y = (machine_freq() + out // 2) // out
+        mem32[DMA_TIMER0] = (1 << 16) | min(0xFFFF, y)   # output rate = sys_clk * 1 / y
         self.rate = rate
 
     def _start(self):
@@ -219,7 +233,7 @@ class Sound:
         sl = self.slice
         ch = self.dma
         before = ch.read
-        time.sleep_ms(20)                            # ~160 samples at 8 kHz: READ should move
+        time.sleep_ms(20)                            # ~320 levels at 16 kHz: READ should move
         after = ch.read
         return ("PWM_CSR=%d,DIV=0x%x,TOP=%d,CC=0x%x,CTR=%d,DMA_CH=%d,ACTIVE=%d,READ_MOVED=%d,"
                 "COUNT=%d,TIMER0=0x%x,RAMP=%d,PLAYING=%s" % (
@@ -283,13 +297,18 @@ class Sound:
             _ramp(dst, done, n, self.ramp, 1, self.mid)
             self.ramp += n
             done += n
+            self.prev = (self.mid * self.ramp) >> 10
         while done < HALF and self.f:
             self.idle = 0
-            want = min(HALF - done, self.left)
+            room = (HALF - done) // OVERSAMPLE
+            if room == 0:
+                break
+            want = min(room, self.left)
             got = self.f.readinto(memoryview(self.scratch)[:want * 2]) // 2 if want else 0
             if got:
-                _convert(self.scratch, dst[done * 2:], got, VOL_SCALE[self.volume], self.mid, self.shift)
-                done += got
+                self.prev = _convert(self.scratch, dst[done * 2:], got, VOL_SCALE[self.volume],
+                                     self.mid, self.shift, self.prev)
+                done += got * OVERSAMPLE
                 self.left -= got
             if self.left <= 0 or not got:
                 if self.next:                              # queued clip first, it also ends a loop
@@ -304,16 +323,18 @@ class Sound:
                         break
                 else:
                     self._close()
-        hold = IDLE_HOLD_S * (self.rate or 8000)
+        hold = IDLE_HOLD_S * (self.rate or 8000) * OVERSAMPLE
         while done < HALF:                                     # nothing playing
             if self.ramp >= RAMP and self.idle < hold:         # stay at mid for a while
                 n = min(HALF - done, hold - self.idle)
                 _fill(dst, done, n, (self.mid * RAMP) >> 10)
                 self.idle += n
+                self.prev = self.mid
             elif self.ramp > 0:                                # then ease down to 0 V
                 n = min(HALF - done, self.ramp)
                 _ramp(dst, done, n, self.ramp, -1, self.mid)
                 self.ramp -= n
+                self.prev = (self.mid * self.ramp) >> 10
             else:                                              # 0 V: no carrier, no whistle
                 n = HALF - done
                 _fill(dst, done, n, 0)

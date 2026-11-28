@@ -51,12 +51,13 @@ Pico GND ───────────► amp input ground (middle pin)
 12 V adapter ───────► amp VCC / GND          speaker ──► L+ and L− only
 ```
 
-- **Carrier (firmware 2.1.1):** a class-D amp like the XH-A232 switches at roughly 300 kHz, and a PWM carrier
-  below that beats against it into a loud whistle (that's what 2.1.0's 122 kHz carrier did). The carrier is now
-  **488 kHz** (8-bit, 256 levels), above the amp's clock, and the pin sits at **0 V with no carrier at all** when
-  nothing has played for 8 s. It eases up to mid level over 128 ms before a sound and back down after, so there's
-  no thump. If 488 kHz still whistles, try 244 or 122 kHz from the Carrier buttons on the Cabinet sound card
-  (`SND:PWM:9` / `SND:PWM:10`) and keep the quietest with Save to Pico Flash.
+- **Carrier (firmware 2.1.3):** with the RC filter (GP14 → ~600 Ω → amp L, 22 nF from L to G) the **122 kHz**
+  carrier (10-bit) sounded clearest on the cabinet, so it's the default. Without the filter a class-D amp like the
+  XH-A232 (~300 kHz clock) can beat against it and whistle; 488 kHz (`SND:PWM:8`) avoids that. The pin sits at
+  **0 V with no carrier at all** when nothing has played for 8 s, and eases up and down over 64 ms, so there's no thump.
+- **Smoothing (2.1.3):** clips are 8 kHz, but the Pico outputs 16 kHz, with every other level the average of two
+  samples. That takes most of the "staircase" hiss out. For even less fuzz use three 22 nF caps from L to G (~4 kHz
+  low-pass), and a 470 µF cap across the amp's 12 V input if the boost module adds crackle.
 - The pin still swings the full 3.3 V, so the **volume starts at 2 of 10** (a saved 2.1.0 volume is capped to 2
   once). Turn it up a step at a time on the app's Cabinet sound card.
 - **Never tie L− or R− to ground** (or to each other): a class-D (BTL) output has no ground side, and shorting it
@@ -209,6 +210,9 @@ is mapped on a curve (`SLOWEST_US` at 1%, the reel's max trim at 100%). 50% is a
 The payout and the pachislo credits are novelty effects only: no real gambling or money.
 
 ## Status
+
+Firmware 2.1.3: sound plays on the cabinet (2.1.2) but was quiet and hissy. 2.1.3 adds 2x interpolated output and
+makes 122 kHz the default carrier. Checked in the desktop simulation; not yet heard on the cabinet.
 
 Firmware 2.1.1: 2.1.0's 122 kHz carrier made a loud squeal through the XH-A232 amp on the real cabinet. 2.1.1 moves
 the carrier to 488 kHz, switches it off when idle, and starts at volume 2. Checked in the desktop simulation; not yet
