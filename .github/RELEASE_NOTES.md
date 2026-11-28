@@ -4,23 +4,22 @@ Phone controller for the one-Pico slot machine (3 servo reels + LED light show) 
 
 ## What's new
 
-- **LED count setting.** The program used to light only the first 100 LEDs. Type your strip's real count in
-  **Light show → LED count** and tap **Set** (up to 1000). The Pico remembers it, even after power-off.
-- **Show ruler** lights every 10th LED red, every 50th blue and every 100th green for 30 seconds, so you can count the strip.
-  The last lit LED is your count.
-- The app tells you when the Pico has an older slot program than the one inside the app.
-
-Earlier in this version line: SPIN ALL / STOP ALL, Start and Stop for each reel with live Spinning / Stopped lights,
-a speed slider that works mid-spin, and a check on connect that the slot program is running.
+- **Stand-alone pachislo game.** With the phone unplugged, the cabinet plays a skill-stop game on its own:
+  BET (your old START) drops in play tokens 1-3, the LEVER spins (or hold BET), STOP 1/2/3 stop each reel, and the
+  lights show win, regular bonus, big bonus (with free bonus games) or loss. CASH OUT (old PAYOUT) empties the meter.
+  Credits are pretend tokens, just for fun.
+- **Pachislo card** in the app: credit meter, who owns the cabinet buttons (Auto / App control / Pachislo game),
+  BET / MAX BET / LEVER / CASH OUT / Reset buttons and an odds level slider.
+- **New light shows:** pachi attract, spin chase, win strobe, bonus jackpot, bonus games, reach, regular bonus, loss.
+- **Light pattern editor:** make your own (9 animations, speed, 3 colours, live preview), try it on the strip,
+  save it to the Pico and pick which game moment uses it.
+- **Pin map:** all GPIOs in one block at the top of `main.py`, and changeable from the app (Pico card → Pin map).
 
 ## Install
 
-1. Download the **.apk** below (under *Assets*) on your phone and open it. It installs over the old version.
-2. Plug in the Pico, tap **Connect**, then **Install controller on the Pico** (needed once for the LED count).
+1. Download the **.apk** below (under *Assets*) and open it. It installs over the old version.
+2. Plug in the Pico, tap **Connect**, then **Install controller on the Pico** (slot program v4).
 
-**Power:** more LEDs draw more current. At the default 15% brightness, 230 LEDs can pull around 2 A on full white,
-so use a proper 5 V supply for the strip rather than the phone.
-
-The PAYOUT button is a novelty effect only: no money, credits or odds.
+New optional wiring: LEVER on GP3, MAX BET on GP4, RESET on GP5 (each to G). Everything works without them.
 
 Not yet tested on real hardware.

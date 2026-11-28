@@ -57,6 +57,25 @@ class MainActivity : Activity() {
     private var checkId = 0
     private val waitingFor = mutableMapOf<String, Long>()   // command -> time sent, until "ok <command>"
 
+    // Pachislo game, pin map and custom light patterns
+    private lateinit var meter: TextView
+    private lateinit var gameInfo: TextView
+    private lateinit var gameMode: TextView
+    private lateinit var oddsBar: SeekBar
+    private lateinit var oddsLabel: TextView
+    private lateinit var presetBox: LinearLayout
+    private val modeButtons = mutableMapOf<String, Button>()
+    private var presets = mutableListOf<Preset>()
+    private val uses = mutableMapOf<String, String>()           // slot -> preset name, as the Pico reports
+    private var pins = linkedMapOf<String, String>()            // from the Pico's "PINS a=1 b=2" line
+    private val heartbeat = object : Runnable {
+        override fun run() {
+            if (link == null) return
+            if (programVersion >= 4) send("hb", quiet = true)   // keeps the Pico in app mode
+            ui.postDelayed(this, 3000)
+        }
+    }
+
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -88,11 +107,25 @@ class MainActivity : Activity() {
         buildReels(findViewById(R.id.reels))
 
         grid(findViewById(R.id.shows), listOf(
+            "Pachi attract" to "show attract", "Spin chase" to "show chase", "Win strobe" to "show strobe",
+            "Bonus jackpot" to "show jackpot", "Bonus games" to "show bonus", "Reel stripes" to "show reels",
             "Rainbow" to "show rainbow", "Marquee" to "show marquee", "Comet" to "show comet",
             "Twinkle" to "show twinkle", "Breathe" to "show breathe", "Cycle all" to "show auto"))
         grid(findViewById(R.id.effects), listOf(
             "Coin" to "coin", "Win" to "win", "Big win" to "bigwin",
-            "Jackpot" to "jackpot", "Attract" to "attract", "Lights idle" to "idle"))
+            "Reg bonus" to "reg", "Big bonus" to "big", "Reach" to "reach",
+            "Loss" to "loss", "Jackpot" to "jackpot", "Lights idle" to "idle"))
+
+        meter = findViewById(R.id.meter)
+        gameInfo = findViewById(R.id.gameInfo)
+        gameMode = findViewById(R.id.gameMode)
+        buildGame()
+        presetBox = findViewById(R.id.presets)
+        presets = Preset.load(this)
+        showPresets()
+        findViewById<Button>(R.id.newPattern).setOnClickListener { editPattern(null) }
+        findViewById<Button>(R.id.pinMap).setOnClickListener { pinMapDialog() }
+        controls += findViewById<View>(R.id.pinMap)
 
         speedLabel = findViewById(R.id.speedLabel)
         speedBar = findViewById(R.id.speed)
@@ -231,6 +264,196 @@ class MainActivity : Activity() {
         controls += speedBar
     }
 
+    // ---- Pachislo game ----
+
+    private fun buildGame() {
+        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+        val modes = findViewById<LinearLayout>(R.id.modes)
+        val line = LinearLayout(this)
+        listOf("auto" to "Auto", "app" to "App control", "pachislo" to "Pachislo game").forEachIndexed { i, (m, label) ->
+            val b = ghost(label, "mode $m")
+            b.setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                prefs.edit().putString("mode", m).apply()
+                send("mode $m")
+                markMode(m)
+            }
+            modeButtons[m] = b
+            line.addView(b, LinearLayout.LayoutParams(0, dp(44), 1f).apply { if (i > 0) marginStart = dp(8) })
+        }
+        modes.addView(line)
+        markMode(prefs.getString("mode", "auto") ?: "auto")
+        grid(findViewById(R.id.gameButtons), listOf(
+            "BET +1" to "bet", "MAX BET" to "maxbet", "LEVER ⟳" to "lever",
+            "CASH OUT" to "cashout", "Reset (door key)" to "reset", "Status" to "game"))
+
+        oddsBar = findViewById(R.id.odds)
+        oddsLabel = findViewById(R.id.oddsLabel)
+        oddsBar.progress = prefs.getInt("odds", 3) - 1
+        oddsLabel.text = "Odds level · ${oddsBar.progress + 1} of 6"
+        oddsBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) { oddsLabel.text = "Odds level · ${p + 1} of 6" }
+            override fun onStartTrackingTouch(s: SeekBar) {}
+            override fun onStopTrackingTouch(s: SeekBar) {
+                prefs.edit().putInt("odds", s.progress + 1).apply()
+                send("odds ${s.progress + 1}")
+            }
+        })
+        controls += oddsBar
+    }
+
+    private fun markMode(m: String) {
+        modeButtons.forEach { (k, b) ->
+            b.setBackgroundResource(if (k == m) R.drawable.bg_button_primary else R.drawable.bg_button_ghost)
+        }
+    }
+
+    /** "GAME <state> <credits> <bet> <games> <bonus left> <odds> <mode>" */
+    private fun showGame(p: List<String>) {
+        val credits = p.getOrNull(2) ?: "--"
+        val bet = p.getOrNull(3) ?: "-"
+        val games = p.getOrNull(4) ?: "--"
+        val bonus = p.getOrNull(5)?.toIntOrNull() ?: 0
+        meter.text = "CREDIT %2s   BET %s   GAMES %s".format(credits, bet, games)
+        gameInfo.text = when (p.getOrNull(1)) {
+            "attract" -> "Attract · press BET to drop in a play token"
+            "ready" -> if (bonus > 0) "★ BONUS · $bonus free games left · pull the LEVER" else "Ready · BET up to 3, then pull the LEVER"
+            "spin" -> "Reels spinning · press STOP 1, 2, 3"
+            "result" -> "Paying out…"
+            else -> ""
+        }
+        p.getOrNull(6)?.toIntOrNull()?.let { if (!oddsBar.isPressed) { oddsBar.progress = it - 1 } }
+        p.getOrNull(7)?.let { markMode(it) }
+    }
+
+    // ---- custom light patterns ----
+
+    private fun editPattern(start: Preset?) {
+        PatternEditor(this, start,
+            onTry = { send("preset try ${it.args()}") },
+            onSave = { pr ->
+                presets.removeAll { it.name == pr.name }
+                presets.add(pr)
+                Preset.save(this, presets)
+                showPresets()
+                send("preset save ${pr.name} ${pr.args()}")
+            }).show()
+    }
+
+    private fun showPresets() {
+        presetBox.removeAllViews()
+        if (presets.isEmpty()) {
+            presetBox.addView(TextView(this).apply {
+                text = "No custom patterns yet. Make one, try it on the strip, then pick when the game uses it."
+                textSize = 13f; setTextColor(getColor(R.color.text_dim))
+            })
+            return
+        }
+        presets.forEachIndexed { n, pr ->
+            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            row.addView(PatternPreview(this).apply { preset = pr }, LinearLayout.LayoutParams(dp(70), -2))
+            val usedFor = uses.filterValues { it == pr.name }.keys.joinToString(", ")
+            row.addView(TextView(this).apply {
+                text = pr.name + if (usedFor.isNotEmpty()) "\n$usedFor" else ""
+                textSize = 13f; setTextColor(getColor(R.color.text)); setPadding(dp(10), 0, dp(6), 0)
+                setOnClickListener { editPattern(pr) }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(ghost("Play", "show ${pr.name}"), LinearLayout.LayoutParams(dp(58), dp(38)))
+            row.addView(Button(this).apply {
+                text = "Use for…"; isAllCaps = false; textSize = 12f; setTextColor(getColor(R.color.text))
+                setBackgroundResource(R.drawable.bg_button_ghost); stateListAnimator = null; minHeight = 0; minimumHeight = 0
+                setOnClickListener { useFor(pr) }
+                setOnLongClickListener { deletePattern(pr); true }
+            }, LinearLayout.LayoutParams(dp(78), dp(38)).apply { marginStart = dp(6) })
+            presetBox.addView(row, LinearLayout.LayoutParams(-1, -2).apply { if (n > 0) topMargin = dp(8) })
+        }
+        presetBox.addView(TextView(this).apply {
+            text = "Tap a name to edit it. Long-press \"Use for…\" to delete."
+            textSize = 11f; setTextColor(getColor(R.color.text_dim)); setPadding(0, dp(6), 0, 0)
+        })
+    }
+
+    private fun useFor(pr: Preset) {
+        val slots = Preset.SLOTS
+        val checked = BooleanArray(slots.size) { uses[slots[it].first] == pr.name }
+        AlertDialog.Builder(this)
+            .setTitle("Use \"${pr.name}\" for")
+            .setMultiChoiceItems(slots.map { it.second }.toTypedArray(), checked) { _, i, on -> checked[i] = on }
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Send") { _, _ ->
+                send("preset save ${pr.name} ${pr.args()}", quiet = true)
+                slots.forEachIndexed { i, (slot, _) ->
+                    val was = uses[slot] == pr.name
+                    if (checked[i] && !was) send("preset use $slot ${pr.name}")
+                    if (!checked[i] && was) send("preset use $slot none")
+                }
+                ui.postDelayed({ send("preset list", quiet = true) }, 600)
+            }.show()
+    }
+
+    private fun deletePattern(pr: Preset) {
+        AlertDialog.Builder(this).setTitle("Delete ${pr.name}?")
+            .setMessage("Removes it from the phone and the Pico. The game goes back to its built-in show for those moments.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete") { _, _ ->
+                presets.removeAll { it.name == pr.name }
+                Preset.save(this, presets)
+                uses.values.removeAll { it == pr.name }
+                showPresets()
+                send("preset del ${pr.name}")
+            }.show()
+    }
+
+    // ---- pin map ----
+
+    private fun pinMapDialog() {
+        if (pins.isEmpty()) {
+            send("pins", quiet = true)
+            return log(if (programVersion in 1 until 4) "The pin map needs slot program v4. Tap \"Install controller on the Pico\" first."
+                       else "Asking the Pico for its pin map… tap again in a second.")
+        }
+        val names = mapOf("led" to "LED strip data", "servo1" to "Reel 1 servo", "servo2" to "Reel 2 servo",
+            "servo3" to "Reel 3 servo", "bet" to "BET (was START)", "stop1" to "STOP 1", "stop2" to "STOP 2",
+            "stop3" to "STOP 3", "cashout" to "CASH OUT (was PAYOUT)", "motor" to "Hopper motor output",
+            "lever" to "Spin LEVER", "maxbet" to "MAX BET", "reset" to "RESET / door key")
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
+        val fields = pins.keys.associateWith { key ->
+            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            row.addView(TextView(this).apply {
+                text = names[key] ?: key; textSize = 14f; setTextColor(getColor(R.color.text))
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            val f = EditText(this).apply {
+                setText(pins[key]); hint = "none"; isSingleLine = true; gravity = Gravity.CENTER
+                setTextColor(getColor(R.color.text)); setHintTextColor(getColor(R.color.text_dim))
+                setBackgroundResource(R.drawable.bg_field)
+            }
+            row.addView(TextView(this).apply { text = "GP"; setTextColor(getColor(R.color.text_dim)); setPadding(0, 0, dp(6), 0) })
+            row.addView(f, LinearLayout.LayoutParams(dp(72), dp(40)))
+            col.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+            f
+        }
+        col.addView(TextView(this).apply {
+            text = "Buttons go from the pin to G. Leave a box empty for \"not wired\". Save restarts the program on the Pico."
+            textSize = 12f; setTextColor(getColor(R.color.text_dim)); setPadding(0, dp(12), 0, 0)
+        })
+        AlertDialog.Builder(this).setTitle("Pin map")
+            .setView(android.widget.ScrollView(this).apply { addView(col) })
+            .setNegativeButton("Cancel", null)
+            .setNeutralButton("Defaults") { _, _ -> savePins("pinmap default") }
+            .setPositiveButton("Save") { _, _ ->
+                savePins("pinmap " + fields.entries.joinToString(" ") { (k, f) ->
+                    "$k=${f.text.toString().trim().removePrefix("GP").removePrefix("gp").ifEmpty { "none" }}"
+                })
+            }.show()
+    }
+
+    private fun savePins(cmd: String) {
+        send(cmd)
+        pins.clear()
+        programVersion = 0
+        checkProgram(3000)          // the Pico restarts after saving
+    }
+
     private fun grid(parent: LinearLayout, items: List<Pair<String, String>>) {
         items.chunked(3).forEachIndexed { row, chunk ->
             val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -262,7 +485,7 @@ class MainActivity : Activity() {
     private fun setConnected(on: Boolean, name: String? = null) {
         controls.forEach { it.isEnabled = on; it.alpha = if (on) 1f else 0.45f }
         connectButton.text = if (on) "Disconnect" else "Connect"
-        if (!on) { controller.text = ""; showReels(null) }
+        if (!on) { controller.text = ""; showReels(null); gameMode.text = ""; ui.removeCallbacks(heartbeat) }
         status.text = if (on) "Connected${name?.let { " · $it" } ?: ""}" else "Not connected"
         dot.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
@@ -313,7 +536,7 @@ class MainActivity : Activity() {
                 if (first && programVersion < BUNDLED_VERSION) {
                     controller.text = "update ready · tap Install"
                     controller.setTextColor(getColor(R.color.warn))
-                    log("The Pico has slot program v$programVersion. This app carries v$BUNDLED_VERSION (adds the LED count). " +
+                    log("The Pico has slot program v$programVersion. This app carries v$BUNDLED_VERSION (adds the stand-alone pachislo game, pin map and custom light patterns). " +
                         "Tap \"Install controller on the Pico\" to update.")
                 }
                 if (first) {
@@ -323,7 +546,47 @@ class MainActivity : Activity() {
                     val bright = getSharedPreferences("settings", MODE_PRIVATE).getInt("slider_${R.id.brightness}", 10) + 5
                     send("brightness %.2f".format(java.util.Locale.US, bright / 100f), quiet = true)
                     send("status", quiet = true)
+                    if (programVersion >= 4) {
+                        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+                        send("mode ${prefs.getString("mode", "auto")}", quiet = true)
+                        send("odds ${prefs.getInt("odds", 3)}", quiet = true)
+                        send("pins", quiet = true)
+                        send("preset list", quiet = true)
+                        ui.removeCallbacks(heartbeat)
+                        ui.post(heartbeat)
+                    }
                 }
+                return
+            }
+            line.startsWith("GAME ") -> { showGame(line.split(" ")); return }
+            line.startsWith("MODE ") -> {
+                gameMode.text = if (line.endsWith("pachislo")) "playing pachislo" else "app has the buttons"
+                log(if (line.endsWith("pachislo")) "Cabinet buttons now play the pachislo game." else "Cabinet buttons now follow the app.")
+                return
+            }
+            line.startsWith("PINS ") -> {
+                pins = linkedMapOf<String, String>().apply {
+                    line.removePrefix("PINS ").split(" ").forEach { kv ->
+                        val (k, v) = kv.split("=", limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+                        put(k, if (v == "none") "" else v)
+                    }
+                }
+                return
+            }
+            line.startsWith("PRESETS") -> {
+                // Patterns saved on the Pico that this phone doesn't know yet get added to the list.
+                line.removePrefix("PRESETS").trim().split(" ").filter { it.isNotBlank() }.mapNotNull { Preset.fromPico(it) }
+                    .filter { p -> presets.none { it.name == p.name } }
+                    .takeIf { it.isNotEmpty() }?.let { presets.addAll(it); Preset.save(this, presets) }
+                showPresets()
+                return
+            }
+            line.startsWith("USES") -> {
+                uses.clear()
+                line.removePrefix("USES").trim().split(" ").filter { "=" in it }.forEach { kv ->
+                    kv.split("=", limit = 2).let { uses[it[0]] = it[1] }
+                }
+                showPresets()
                 return
             }
             line.startsWith("ok ") -> { waitingFor.remove(line.removePrefix("ok ").trim()); return }
@@ -509,6 +772,6 @@ class MainActivity : Activity() {
     companion object {
         private const val ACTION_PERMISSION = "com.picoslot.app.USB_PERMISSION"
         /** VERSION in the combined/main.py this app ships. */
-        private const val BUNDLED_VERSION = 3
+        private const val BUNDLED_VERSION = 4
     }
 }
