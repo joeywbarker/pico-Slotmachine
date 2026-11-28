@@ -34,7 +34,7 @@ Or with Thonny: open `combined/main.py` and save it to the Pico as `main.py`.
 ## Settings (top of the file)
 
 - `SERVO_MODE`: `"continuous"` (360° servos, what you tested) or `"positional"` (180°).
-- `NUM_LEDS`: number of LEDs. Set `COUNT_TEST = True` once to show the counting ruler at power-up, then back to `False`.
+- `NUM_LEDS`: number of LEDs (default 100). Easier: set it from the app's **LED count** box, which the Pico remembers in `leds.txt`. **Show ruler** helps you count.
 - `BRIGHTNESS`: 0.0 to 1.0 cap (default 0.35).
 - Payout: `PAYOUT_ENABLED`, `PAYOUT_BUTTON_PIN`, `PAYOUT_ON_LINE_UP` (180° servos only), `PAYOUT_OUT_PIN`, `PAYOUT_OUT_MS`.
 - Reel feel: `SPIN_OFFSET_US` (speed, default 450), `WINDUP_MS`, `SPINUP_MS`, `SLOWDOWN_MS` (60 ms snap stop), `BOUNCE_MS`.
@@ -57,6 +57,8 @@ while it runs. The cabinet buttons keep working at the same time.
 | `show auto` | cycle through all attract shows again |
 | `brightness 0.5` | change brightness until the next power-up |
 | `coin`, `win`, `bigwin`, `jackpot`, `attract`, `next`, `idle` | play any light show by hand |
+| `leds 230` | how many LEDs your strip has; saved on the Pico (`leds.txt`) so it survives power-off |
+| `ruler` | LED ruler for 30 s: every 10th LED red, 50th blue, 100th green; the last lit one is your count (`ruler off` ends it) |
 | `ping`, `status` | the Pico answers `HELLO picoslot 2 ...` and its reel state |
 
 Every command gets an answer: `ok <command>`, or `error ...` if it wasn't understood. Whenever a reel starts or stops

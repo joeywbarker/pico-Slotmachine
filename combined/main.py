@@ -15,6 +15,8 @@
 #   payout   status   ping
 #   show rainbow | marquee | comet | twinkle | breathe | auto     (pick the attract show)
 #   brightness 0.5   coin  win  bigwin  jackpot  attract  next  idle
+#   leds 230        how many LEDs the strip has (saved on the Pico in leds.txt)
+#   ruler           LED ruler for 30 s to count them ("ruler off" ends it)
 #
 # Every command is answered with "ok <command>" (or "error ..."), and reel changes are reported as
 # "REELS <1|0> <1|0> <1|0> SPEED <pct>" (1 = spinning), so the app can show what really happens.
@@ -38,12 +40,21 @@ except Exception:
 
 # ---------------------------------------------------------------- CONFIG
 LED_PIN = 15             # GP15 -> 330 ohm resistor -> LED strip DIN (via level shifter)
-NUM_LEDS = 100           # total LEDs on the strip (run the count test to find the real number)
-COUNT_TEST = False       # at power-up, show an LED ruler for 20 s. Set False once NUM_LEDS is right.
-COUNT_MAX = 300          # the ruler drives this many LEDs so it can't come up short
+NUM_LEDS = 100           # LEDs on the strip. The app's "LED count" (or typing "leds 230") overrides this and
+                         # remembers it in leds.txt on the Pico, so you don't need to edit this line.
+MAX_LEDS = 1000
+COUNT_TEST = False       # at power-up, show an LED ruler for 20 s. (Or tap "Show ruler" in the app / type "ruler".)
+COUNT_MAX = 400          # the ruler drives this many LEDs so it can't come up short
 BRIGHTNESS = 0.15        # 0.0-1.0 global cap. 0.15 is safe on a phone charger; raise it (or use the app slider) with a 5V 4A+ supply.
 FPS = 50
-VERSION = 2              # the app checks this with "ping" -> "HELLO picoslot 2"
+VERSION = 3              # the app checks this with "ping" -> "HELLO picoslot 3"
+LEDS_FILE = "leds.txt"
+
+try:                     # LED count saved by the app
+    with open(LEDS_FILE) as _f:
+        NUM_LEDS = max(1, min(MAX_LEDS, int(_f.read().strip())))
+except Exception:
+    pass
 
 # Optional zones: name -> (first LED, count). Patterns use the whole strip,
 # but WIN/JACKPOT use "topper" for extra flash if you define it.
@@ -384,6 +395,54 @@ def read_lines(src_read, pending):
     return out
 
 
+def set_leds(n, save=True):
+    """Change the LED count live (and remember it in leds.txt)."""
+    global NUM_LEDS, np, buf
+    n = max(1, min(MAX_LEDS, n))
+    blank = neopixel.NeoPixel(machine.Pin(LED_PIN), max(n, NUM_LEDS, COUNT_MAX))
+    blank.write()                                   # all off, including LEDs past the new end
+    NUM_LEDS = n
+    ZONES["all"] = (0, n)
+    np = neopixel.NeoPixel(machine.Pin(LED_PIN), n)
+    buf = [(0, 0, 0)] * n
+    if save:
+        with open(LEDS_FILE, "w") as f:
+            f.write(str(n))
+
+
+_ruler_until = [None]
+
+
+def ruler_on(ms=30_000):
+    """LED ruler while the program keeps running (reels and commands still work)."""
+    draw_ruler()
+    _ruler_until[0] = time.ticks_add(time.ticks_ms(), ms)
+    print("RULER on: every 10th LED red, 50th blue, 100th green. The last lit LED is your count "
+          "(up to %d). Then set the LED count." % COUNT_MAX)
+
+
+def ruler_off():
+    if _ruler_until[0] is not None:
+        _ruler_until[0] = None
+        neopixel.NeoPixel(machine.Pin(LED_PIN), COUNT_MAX).write()
+        print("RULER off")
+
+
+def draw_ruler():
+    ruler = neopixel.NeoPixel(machine.Pin(LED_PIN), COUNT_MAX)
+    for i in range(COUNT_MAX):
+        n = i + 1
+        if n % 100 == 0:
+            ruler[i] = (0, 60, 0)
+        elif n % 50 == 0:
+            ruler[i] = (0, 0, 60)
+        elif n % 10 == 0:
+            ruler[i] = (60, 0, 0)
+        else:
+            ruler[i] = (6, 6, 6)
+    ruler.write()
+
+
 def count_test():
     """LED ruler: dim white, every 10th red, every 50th blue, number 100/200 green.
     The last lit LED is the strip's real length. Count the red ones (tens) and add the rest."""
@@ -687,6 +746,10 @@ def lights_event(name):
 def draw_frame(force=False):
     """Draws one LED frame if it's due (FPS). Called from the main loop and during the wiggle."""
     now = time.ticks_ms()
+    if _ruler_until[0] is not None:                 # ruler showing: leave the strip alone
+        if time.ticks_diff(now, _ruler_until[0]) < 0:
+            return
+        ruler_off()
     if not force and time.ticks_diff(now, _last_frame[0]) < 1000 // FPS:
         return
     _last_frame[0] = now
@@ -778,6 +841,20 @@ def command(word, reels, start, stop, payout):
         if v > 100:                  # old style: a pulse offset in us (e.g. "speed 450")
             v = int(100 * max(0, (v - SLOWEST_US) / max(1, abs(SPIN_OFFSET_US) - SLOWEST_US)) ** 0.5)
         set_speed(v, reels)
+    elif cmd == "leds" and arg:
+        try:
+            n = int(arg)
+        except ValueError:
+            print("error leds takes a number, e.g. leds 230")
+            return
+        ruler_off()
+        set_leds(n)
+        print("LEDS %d" % NUM_LEDS)
+    elif cmd == "ruler":
+        if arg == "off":
+            ruler_off()
+        else:
+            ruler_on()
     elif cmd == "brightness" and arg:
         global BRIGHTNESS
         try:
@@ -856,7 +933,7 @@ def main():
 
     print("HELLO picoslot %d %s %d" % (VERSION, SERVO_MODE, NUM_LEDS))
     print("Slot machine ready. Press the cabinet START button or SPIN ALL in the app.")
-    print("Commands: spin stop spin1-3 stop1-3 speed <1-100> payout status | show rainbow/marquee/comet/twinkle/breathe/auto | brightness 0.5")
+    print("Commands: spin stop spin1-3 stop1-3 speed <1-100> payout status | show rainbow/marquee/comet/twinkle/breathe/auto | brightness 0.5 | leds <count> ruler")
     if payout and PAYOUT_ON_LINE_UP and SERVO_MODE == "continuous":
         print("Note: line-up payout needs positional servos (360 servos can't tell where they stopped).")
 
