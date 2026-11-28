@@ -11,6 +11,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -109,6 +110,20 @@ class MainActivity : Activity() {
     private lateinit var replCtrlC: Button
     private val consoleLines = ArrayDeque<String>()
 
+    // Sounds (sound editor)
+    private lateinit var lib: SoundLibrary
+    private val phone = PhonePlayer()
+    private lateinit var soundEvents: LinearLayout
+    private lateinit var soundClips: LinearLayout
+    private lateinit var soundStatus: TextView
+    private var picoClips: Map<String, Int>? = null    // clip -> bytes on the Pico (null = not read yet)
+    private var picoFree = 0L
+    private val picoMap = mutableMapOf<String, String>()
+    private val afterPong = mutableListOf<String>()     // commands to send once the program is back after an upload
+    private val forceUpload = mutableSetOf<String>()    // clips changed on the phone that the Pico has an old copy of
+    private var uploading = false
+    private var syncBlocked = false                     // last automatic upload failed: wait for the next edit
+
     private val poll = object : Runnable {
         override fun run() {
             if (link == null) return
@@ -144,12 +159,15 @@ class MainActivity : Activity() {
             }
         }
         unsaved.setOnClickListener { selectTab(1) }
-        pages = listOf(findViewById(R.id.pageBench), findViewById(R.id.pageCal), findViewById(R.id.pageDiag))
+        pages = listOf(findViewById(R.id.pageBench), findViewById(R.id.pageCal), findViewById(R.id.pageDiag),
+            findViewById(R.id.pageSound))
+        lib = SoundLibrary(this)
         buildTabs()
         presets = Preset.load(this)
         buildBench(findViewById(R.id.benchBox), findViewById(R.id.benchControls))
         buildCalibration(findViewById(R.id.calBox))
         buildDiagnostics(findViewById(R.id.diagBox))
+        buildSounds(findViewById(R.id.soundBox))
 
         val filter = IntentFilter().apply {
             addAction(ACTION_PERMISSION)
@@ -182,8 +200,8 @@ class MainActivity : Activity() {
 
     private fun buildTabs() {
         val row = findViewById<LinearLayout>(R.id.tabs)
-        listOf("Bench & Play", "Calibration", "Diagnostics").forEachIndexed { i, label ->
-            val b = plainButton(label, 13f) { selectTab(i) }
+        listOf("Bench & Play", "Calibration", "Diagnostics", "Sounds").forEachIndexed { i, label ->
+            val b = plainButton(label, 12f) { selectTab(i) }
             tabButtons += b
             row.addView(b, LinearLayout.LayoutParams(0, -1, 1f).apply { if (i > 0) marginStart = dp(6) })
         }
@@ -787,6 +805,9 @@ class MainActivity : Activity() {
                     send("GET:STATE", quiet = true)
                     send("speed ${speedBar.progress + 1}", quiet = true)
                     send("preset list", quiet = true)
+                    if (soundEditorOnPico()) { send("SND:CLIPS", quiet = true); send("SND:MAPS", quiet = true) }
+                    afterPong.toList().also { afterPong.clear() }.forEach { send(it) }
+                    renderSounds()
                     ui.removeCallbacks(poll)
                     ui.postDelayed(poll, POLL_MS)
                 }
@@ -799,8 +820,13 @@ class MainActivity : Activity() {
             }
             line.startsWith("EVT:MODE:") -> { log("< $line"); send("GET:STATE", quiet = true); return }
             line.startsWith("EVT:VOL:") -> { log("< $line"); send("GET:STATE", quiet = true); return }
+            line.startsWith("OK:CLIPS:") -> { onPicoClips(line); return }
+            line.startsWith("OK:MAPS:") -> { onPicoMaps(line); return }
             line.startsWith("OK:") -> {
                 log("< $line")
+                if (line.startsWith("OK:MAP=") || line.startsWith("OK:DEL=") || line == "OK:RESETMAP") {
+                    ui.removeCallbacks(rereadSounds); ui.postDelayed(rereadSounds, 400)
+                }
                 when {
                     line == "OK:SAVED" -> toast("Saved to the Pico's flash.")
                     line == "OK:RESET" -> { toast("Factory defaults restored and saved."); pinDraftEdited = false }
@@ -910,6 +936,9 @@ class MainActivity : Activity() {
         reason.startsWith("KNOB_NOT_ADC") -> "The volume knob has to be on GP26, GP27 or GP28 (the Pico's analog pins)."
         reason == "BAD_TRIM" -> "That trim isn't valid (needs Min ≤ Stop ≤ Max, 400-2600 µs)."
         reason == "UNKNOWN_PRESET" -> "The Pico doesn't know that light preset."
+        reason == "UNKNOWN_CLIP" -> "The Pico doesn't have that sound clip."
+        reason == "UNKNOWN_EVENT" -> "This Pico's firmware doesn't know that game moment. Tap Install controller."
+        reason == "BUILTIN_CLIP" -> "Built-in sounds can't be deleted from the Pico."
         reason == "UNKNOWN_CMD" -> "The Pico didn't understand that. Is its slot firmware up to date?"
         else -> "The Pico said: $reason"
     }
@@ -1005,6 +1034,8 @@ class MainActivity : Activity() {
         val l = link ?: return
         link = null
         fw = null; state = null
+        picoClips = null; picoMap.clear(); afterPong.clear()
+        renderSounds()
         if (replMode) {
             replMode = false
             replButton.text = "🐍 Python mode (>>> prompt)"
@@ -1115,6 +1146,306 @@ class MainActivity : Activity() {
         }
     }
 
+    // ================================================================ Sounds (sound editor)
+
+    private fun soundEditorOnPico() = fw?.let { versionAtLeast(it, "2.2.0") } == true
+
+    private fun versionAtLeast(v: String, min: String): Boolean {
+        val a = v.split(".").map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        val b = min.split(".").map { it.toIntOrNull() ?: 0 }
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val x = a.getOrElse(i) { 0 }; val y = b.getOrElse(i) { 0 }
+            if (x != y) return x > y
+        }
+        return true
+    }
+
+    private fun buildSounds(box: LinearLayout) {
+        card(box, "Sound editor", "Pick the sound for each game moment. 📱 plays it on this phone so you can hear it first, " +
+            "🎰 plays it from the cabinet speaker. In the game, sounds always come from the cabinet.").also { c ->
+            soundStatus = label("").apply { setTextColor(getColor(R.color.warn)) }
+            c.addView(soundStatus, lp(top = 8))
+            c.addView(styledButton("＋ Add a sound from this phone", R.drawable.bg_button_primary, 14f) { addSound() },
+                LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
+            c.addView(label("MP3, M4A, OGG, WAV and most other audio files work. You trim it to the part you want " +
+                "(up to ${Wav.MAX_SECONDS.toInt()} s) and the app converts it to the cabinet's format (8 kHz mono WAV)."), lp(top = 8))
+        }
+        card(box, "Game moments", null).also { c ->
+            soundEvents = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            c.addView(soundEvents, lp(top = 4))
+            c.addView(plainButton("Reset every moment to its built-in sound", 13f) {
+                confirm("Reset all sounds?", "Every game moment goes back to its original sound. Your own sounds are kept.", "Reset") {
+                    lib.map.clear(); lib.dirty = true; syncBlocked = false; renderSounds(); syncSounds()
+                }
+            }, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(12) })
+        }
+        card(box, "Your sounds", null).also { c ->
+            soundClips = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            c.addView(soundClips, lp(top = 4))
+        }
+        renderSounds()
+    }
+
+    private fun clipLabel(event: String, clip: String): String = when {
+        clip.isEmpty() -> "🔇 Silent"
+        clip == event -> "Built-in: ${SoundEvents.pretty(clip)}"
+        clip.startsWith("c_") -> "★ ${SoundEvents.pretty(clip)}" +
+            if (picoClips != null && clip !in picoClips!! && lib.has(clip)) "  (copies to the Pico)" else ""
+        else -> "Built-in: ${SoundEvents.pretty(clip)}"
+    }
+
+    private fun renderSounds() {
+        if (!::soundEvents.isInitialized) return
+        soundStatus.text = when {
+            link == null -> "Not connected. You can still pick sounds and hear them on the phone; your picks go to the Pico when you connect."
+            fw == null -> "Waiting for the slot program…"
+            !soundEditorOnPico() -> "This Pico runs firmware v$fw. Tap Install controller (Diagnostics tab) to get v$BUNDLED_FW, which has the sound editor."
+            uploading -> "Copying sounds to the Pico…"
+            picoClips == null -> "Reading the Pico's sounds…"
+            else -> "Pico flash: ${picoFree / 1024} KB free" + if (lib.dirty) " · some picks aren't on the Pico yet" else " · all picks are on the Pico"
+        }
+        soundStatus.setTextColor(getColor(if (soundEditorOnPico() && picoClips != null && !lib.dirty) R.color.ok else R.color.warn))
+
+        soundEvents.removeAllViews()
+        SoundEvents.ALL.forEach { (ev, title) ->
+            val clip = lib.clipFor(ev)
+            soundEvents.addView(TextView(this).apply {
+                text = title; textSize = 13f; setTextColor(getColor(R.color.text))
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            }, lp(top = 12))
+            val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            line.addView(plainButton(clipLabel(ev, clip), 12f) { chooseClip(ev) }.apply { gravity = Gravity.CENTER_VERTICAL or Gravity.START; setPadding(dp(12), 0, dp(8), 0) },
+                LinearLayout.LayoutParams(0, dp(42), 1f))
+            line.addView(plainButton("📱", 15f) { playPhone(clip) }, LinearLayout.LayoutParams(dp(48), dp(42)).apply { marginStart = dp(6) })
+            line.addView(plainButton("🎰", 15f) { playCabinet(clip) }, LinearLayout.LayoutParams(dp(48), dp(42)).apply { marginStart = dp(6) })
+            soundEvents.addView(line, lp(top = 4))
+        }
+
+        soundClips.removeAllViews()
+        val names = (lib.custom() + (picoClips?.keys?.filter { it.startsWith("c_") } ?: emptyList())).distinct().sorted()
+        if (names.isEmpty()) soundClips.addView(label("No sounds of your own yet. Tap \"Add a sound from this phone\"."), lp(top = 6))
+        names.forEach { name ->
+            val onPhone = lib.has(name)
+            val onPico = picoClips?.containsKey(name) == true
+            val bytes = if (onPhone) lib.file(name).length().toInt() else picoClips?.get(name) ?: 0
+            val used = lib.map.values.count { it == name }
+            val where = when {
+                onPhone && onPico -> if (name in forceUpload) "phone + Pico (Pico has an older copy)" else "phone + Pico"
+                onPhone -> if (picoClips == null) "on this phone" else "phone only"
+                else -> "on the Pico only"
+            }
+            soundClips.addView(TextView(this).apply {
+                text = "★ ${SoundEvents.pretty(name)}"; textSize = 14f; setTextColor(getColor(R.color.text))
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            }, lp(top = 12))
+            soundClips.addView(label("%.2f s · %d KB · %s · used by %d moment%s".format(
+                Wav.seconds(maxOf(0, bytes - 44) / 2), (bytes + 1023) / 1024, where, used, if (used == 1) "" else "s")))
+            val line = LinearLayout(this)
+            line.addView(plainButton("📱 Play", 12f) { playPhone(name) }, LinearLayout.LayoutParams(0, dp(40), 1f))
+            line.addView(plainButton("🎰 Play", 12f) { playCabinet(name) }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginStart = dp(6) })
+            if (onPhone) line.addView(plainButton("✂ Trim", 12f) { retrim(name) }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginStart = dp(6) })
+            line.addView(plainButton("🗑", 13f) { deleteClip(name, onPico) }, LinearLayout.LayoutParams(dp(48), dp(40)).apply { marginStart = dp(6) })
+            soundClips.addView(line, lp(top = 6))
+        }
+    }
+
+    private fun chooseClip(event: String) {
+        val opts = mutableListOf("Built-in: ${SoundEvents.pretty(event)} (original)" to event, "🔇 Silent" to "")
+        (lib.custom() + (picoClips?.keys?.filter { it.startsWith("c_") } ?: emptyList())).distinct().sorted()
+            .forEach { opts += "★ ${SoundEvents.pretty(it)}" to it }
+        SoundEvents.IDS.filter { it != event }.sorted().forEach { opts += "Built-in: ${SoundEvents.pretty(it)}" to it }
+        val title = SoundEvents.ALL.first { it.first == event }.second
+        AlertDialog.Builder(this).setTitle(title)
+            .setItems(opts.map { it.first }.toTypedArray()) { _, i -> setPick(event, opts[i].second) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun setPick(event: String, clip: String) {
+        if (clip == event) lib.map.remove(event) else lib.map[event] = clip
+        lib.dirty = true
+        syncBlocked = false
+        renderSounds()
+        syncSounds()
+    }
+
+    /** Sends the phone's picks to the Pico: copies any of your sounds it doesn't have yet, then SND:MAP for each change. */
+    private fun syncSounds() {
+        if (!lib.dirty || link == null || !soundEditorOnPico() || uploading) return
+        val clips = picoClips ?: return                       // the SND:CLIPS / SND:MAPS replies call this again
+        if (lib.map.entries.removeAll { it.value.startsWith("c_") && !lib.has(it.value) && it.value !in clips }) lib.save()
+        val need = lib.map.values.filter { it.startsWith("c_") && lib.has(it) && (it !in clips || it in forceUpload) }.distinct()
+        if (need.isNotEmpty()) {
+            if (!syncBlocked) uploadClips(need)
+            return
+        }
+        SoundEvents.IDS.forEach { ev ->
+            val want = lib.map[ev] ?: ev
+            val have = picoMap[ev] ?: ev
+            if (want != have) send("SND:MAP:$ev:${want.ifEmpty { "-" }}")
+        }
+        lib.dirty = false
+        renderSounds()
+    }
+
+    private val rereadSounds = Runnable { if (soundEditorOnPico()) { send("SND:CLIPS", quiet = true); send("SND:MAPS", quiet = true) } }
+
+    private fun onPicoClips(line: String) {
+        val p = line.split(":", limit = 4)
+        picoFree = p.getOrNull(2)?.substringAfter("FREE=")?.toLongOrNull() ?: 0
+        picoClips = p.getOrNull(3).orEmpty().split(",").filter { "=" in it }
+            .associate { it.substringBefore("=") to (it.substringAfter("=").toIntOrNull() ?: 0) }
+        renderSounds()
+    }
+
+    private fun onPicoMaps(line: String) {
+        picoMap.clear()
+        line.removePrefix("OK:MAPS:").split(",").filter { "=" in it }.forEach {
+            picoMap[it.substringBefore("=")] = it.substringAfter("=").let { c -> if (c == "-") "" else c }
+        }
+        if (lib.dirty) syncSounds()
+        else { lib.map.clear(); lib.map.putAll(picoMap); lib.save() }
+        renderSounds()
+    }
+
+    /** Copies your sounds to sfx/ on the Pico over the raw REPL (the slot program restarts for a moment). */
+    private fun uploadClips(names: List<String>) {
+        val l = link ?: return
+        val clips = picoClips ?: return
+        val files = names.map { "sfx/$it.wav" to lib.bytes(it) }
+        val needed = files.sumOf { it.second.size.toLong() } - names.sumOf { (clips[it] ?: 0).toLong() }
+        val usable = picoFree - SPARE_BYTES
+        if (needed > usable) {
+            syncBlocked = true
+            AlertDialog.Builder(this).setTitle("Not enough room on the Pico")
+                .setMessage("Your sounds need ${needed / 1024} KB, but only ${maxOf(0, usable) / 1024} KB can be used " +
+                    "(${picoFree / 1024} KB free, ${SPARE_BYTES / 1024} KB kept spare for settings). Trim them shorter or pick fewer of " +
+                    "your own sounds. They still play on the phone.")
+                .setPositiveButton("OK", null).show()
+            renderSounds()
+            return
+        }
+        uploading = true
+        renderSounds()
+        ui.removeCallbacks(poll)
+        log("Copying ${names.size} sound${if (names.size == 1) "" else "s"} to the Pico (${files.sumOf { it.second.size } / 1024} KB). " +
+            "The slot program restarts for a moment…")
+        worker.execute {
+            val err = try {
+                var last = -1
+                l.installFiles(files, force = true) { p ->
+                    val pct = (p * 100).toInt() / 10 * 10
+                    if (pct != last) { last = pct; runOnUiThread { status.text = "Copying sounds… $pct%" } }
+                }
+                null
+            } catch (e: Exception) {
+                runCatching { l.sendRaw(2) }      // leave the raw REPL so the restart below works
+                e.message ?: "error"
+            }
+            runOnUiThread {
+                uploading = false
+                if (err == null) { forceUpload.removeAll(names.toSet()); log("Sounds copied. The slot program is restarting.") }
+                else { syncBlocked = true; afterPong.clear(); log("Copying sounds failed: $err"); toast("Copying sounds failed: $err", long = true) }
+                fw = null; state = null; atPrompt = false; triedRestart = false; picoClips = null
+                setConnected(link != null)
+                if (err != null) softReset() else ping(2000)
+                renderSounds()
+            }
+        }
+    }
+
+    private fun playPhone(clip: String) {
+        if (clip.isEmpty()) return toast("This moment is set to silent.")
+        val s = lib.samples(clip) ?: return toast("That sound is only on the Pico, so the phone can't play it. Try 🎰.")
+        phone.play(s)
+    }
+
+    private fun playCabinet(clip: String) {
+        if (clip.isEmpty()) return toast("This moment is set to silent.")
+        if (link == null) return toast("Not connected. Tap the status bar to connect.")
+        if (!soundEditorOnPico()) return toast("Tap Install controller (Diagnostics tab) first, so the Pico gets firmware v$BUNDLED_FW.")
+        if (uploading) return toast("Still copying sounds to the Pico…")
+        val clips = picoClips ?: return toast("Still reading the Pico's sounds. Try again in a second.")
+        if (clip.startsWith("c_") && (clip !in clips || clip in forceUpload)) {
+            if (!lib.has(clip)) return toast("That sound isn't on the Pico.")
+            confirm("Copy \"${SoundEvents.pretty(clip)}\" to the Pico?",
+                "The slot program restarts for a few seconds while the sound is copied, then the cabinet plays it.", "Copy & play") {
+                afterPong += "SND:TEST:$clip"
+                syncBlocked = false
+                uploadClips(listOf(clip))
+            }
+            return
+        }
+        send("SND:TEST:$clip")
+    }
+
+    private fun addSound() {
+        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*")
+        try { startActivityForResult(pick, PICK_AUDIO) }
+        catch (e: Exception) {
+            try { startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*"), PICK_AUDIO) }
+            catch (e2: Exception) { toast("This phone has no file picker for audio.") }
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PICK_AUDIO || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        val base = displayName(uri)?.substringBeforeLast('.') ?: "sound"
+        toast("Loading the sound…")
+        Thread {
+            try {
+                val s = AudioImport.load(this, uri)
+                runOnUiThread { openTrim(s, SoundLibrary.clipName(base).removePrefix("c_"), "Trim your sound") }
+            } catch (e: Exception) {
+                runOnUiThread { toast("Couldn't load that sound: ${e.message}", long = true) }
+            }
+        }.start()
+    }
+
+    private fun displayName(uri: Uri): String? = runCatching {
+        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    }.getOrNull()
+
+    private fun openTrim(samples: ShortArray, suggested: String, title: String) {
+        TrimDialog(this, samples, suggested, title) { name, s ->
+            lib.store(name, s)
+            if (picoClips?.containsKey(name) == true) forceUpload += name
+            toast("Saved \"${SoundEvents.pretty(name)}\" (%.2f s).".format(Wav.seconds(s.size)))
+            if (lib.map.containsValue(name)) {
+                lib.dirty = true; syncBlocked = false; renderSounds(); syncSounds()
+            } else {
+                renderSounds()
+                val opts = SoundEvents.ALL
+                AlertDialog.Builder(this).setTitle("Use \"${SoundEvents.pretty(name)}\" for…")
+                    .setItems(opts.map { it.second }.toTypedArray()) { _, i -> setPick(opts[i].first, name) }
+                    .setNegativeButton("Not now", null)
+                    .show()
+            }
+        }.show()
+    }
+
+    private fun retrim(name: String) {
+        val s = lib.samples(name) ?: return toast("Couldn't read that sound.")
+        openTrim(s, name.removePrefix("c_"), "Trim \"${SoundEvents.pretty(name)}\"")
+    }
+
+    private fun deleteClip(name: String, onPico: Boolean) {
+        confirm("Delete \"${SoundEvents.pretty(name)}\"?",
+            "It's removed from this phone" + (if (onPico) " and the Pico" else "") +
+                ". Game moments that used it go back to their built-in sound.", "Delete") {
+            val used = lib.map.containsValue(name)
+            lib.delete(name)
+            forceUpload.remove(name)
+            if (onPico && link != null && soundEditorOnPico()) send("SND:DEL:$name")
+            else if (used) lib.dirty = true
+            renderSounds()
+        }
+    }
+
     // ================================================================ small UI helpers
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -1213,11 +1544,13 @@ class MainActivity : Activity() {
         private const val TRIM_MIN = 400
         private const val TRIM_MAX = 2600
         /** FW_VERSION in the combined/main.py this app ships. */
-        private const val BUNDLED_FW = "2.1.5"
+        private const val BUNDLED_FW = "2.2.0"
         private val SOUND_CLIPS = listOf(
             "jackpot_siren", "bonus_fanfare", "small_win", "payout_chime", "payout_shower", "near_miss", "loss_tone",
             "reel_start", "reel_tick", "reel_tick2", "reel_stop_1", "reel_stop_2", "reel_stop_3", "reels_stopped",
             "coin_drop", "coin_clink2", "coin_rattle", "button_click", "error_beep", "attract_loop")
+        private const val PICK_AUDIO = 41
+        private const val SPARE_BYTES = 100 * 1024L     // flash left free on the Pico after an upload
         private const val FLASHER_PACKAGE = "com.picoflasher.app"
         private const val FLASHER_ACTION = "com.picoflasher.action.FLASH"
     }

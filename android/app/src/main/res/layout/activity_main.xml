@@ -151,5 +151,21 @@
                 android:paddingEnd="18dp"
                 android:paddingBottom="26dp" />
         </ScrollView>
+
+        <ScrollView
+            android:id="@+id/pageSound"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/soundBox"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:paddingBottom="26dp" />
+        </ScrollView>
     </FrameLayout>
 </LinearLayout>

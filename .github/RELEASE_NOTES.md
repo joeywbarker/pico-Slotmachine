@@ -2,7 +2,23 @@
 
 Service, calibration and diagnostics console for the one-Pico slot machine (3 servo reels + LED light show) over USB-C.
 
-## What's new (slot firmware 2.1.5): who started that game?
+## What's new: the sound editor (slot firmware 2.2.0)
+
+- New **Sounds** tab. It lists every game moment that makes a sound (coin in, reels start, each reel stop, wins,
+  bonus, jackpot, loss, payout, the attract jingle and more). Tap a moment to pick its sound: the original, any other
+  built-in sound, one of your own, or silent.
+- **📱** plays a sound on the phone so you can hear it first. **🎰** plays it from the cabinet speaker. In the game,
+  sounds always come from the cabinet.
+- **Add a sound from this phone:** pick any MP3, M4A, OGG, WAV or other audio file. A trim screen shows the waveform.
+  Drag the two handles (or slide the whole selection) to keep just the part you want, up to 6 seconds, and play the
+  selection on the phone before you save. The app converts it to the cabinet's format (8 kHz mono WAV) and can level
+  it to match the built-in sounds. You can trim a saved sound again later.
+- Your sounds are copied to the Pico only when a moment uses them. The app checks the Pico's free flash first and
+  keeps 100 KB spare. If it doesn't fit, the app tells you, and the sound still plays on the phone.
+- **Reset every moment to its built-in sound** puts all the originals back. Your own sounds stay.
+- Tap **Install controller** once so the Pico gets firmware 2.2.0. It keeps your sounds and picks.
+
+## Slot firmware 2.1.5: who started that game?
 
 - The cabinet played rounds by itself (BET 3, LEVER, STOP, RESULT). Every game action now prints its source in the
   console: `BTN BET GP6` / `BTN BET GP6 held` for a cabinet button, `CMD maxbet` for a command over USB. Next time it
