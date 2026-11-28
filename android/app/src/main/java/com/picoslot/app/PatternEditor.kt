@@ -142,7 +142,7 @@ class PatternEditor(private val a: Activity, private val start: Preset?, private
     private fun dp(v: Int) = (v * a.resources.displayMetrics.density).toInt()
     private var type = start?.type ?: "chase"
     private var speed = start?.speed ?: 50
-    private val colors = start?.colors?.copyOf() ?: intArrayOf(0xFFFF2000.toInt(), 0xFFFFAA00.toInt(), Color.WHITE)
+    private val cols = start?.colors?.copyOf() ?: intArrayOf(0xFFFF2000.toInt(), 0xFFFFAA00.toInt(), Color.WHITE)
     private val preview = PatternPreview(a)
     private val typeButtons = mutableMapOf<String, Button>()
     private val swatches = arrayOfNulls<Button>(3)
@@ -150,12 +150,12 @@ class PatternEditor(private val a: Activity, private val start: Preset?, private
 
     private fun current() = Preset(
         name.text.toString().trim().lowercase().replace(Regex("[^a-z0-9_]"), "_").take(16).ifEmpty { "my_pattern" },
-        type, speed, colors.copyOf())
+        type, speed, cols.copyOf())
 
     private fun refresh() {
         preview.preset = current()
         typeButtons.forEach { (t, b) -> b.alpha = if (t == type) 1f else 0.5f; b.isSelected = t == type }
-        swatches.forEachIndexed { i, b -> b?.background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(colors[i]) } }
+        swatches.forEachIndexed { i, b -> b?.background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(cols[i]) } }
     }
 
     private fun ghost(label: String, click: () -> Unit) = Button(a).apply {
@@ -231,7 +231,7 @@ class PatternEditor(private val a: Activity, private val start: Preset?, private
 
     /** Hue / saturation / brightness sliders with a live swatch, plus quick colours. */
     private fun pickColor(i: Int) {
-        val hsv = FloatArray(3).also { Color.colorToHSV(colors[i], it) }
+        val hsv = FloatArray(3).also { Color.colorToHSV(cols[i], it) }
         val swatch = View(a)
         fun paint() { swatch.background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Color.HSVToColor(hsv)) } }
         val col = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
@@ -268,7 +268,7 @@ class PatternEditor(private val a: Activity, private val start: Preset?, private
         paint()
         AlertDialog.Builder(a).setTitle("Colour ${i + 1}").setView(col)
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Use") { _, _ -> colors[i] = Color.HSVToColor(hsv); refresh() }
+            .setPositiveButton("Use") { _, _ -> cols[i] = Color.HSVToColor(hsv); refresh() }
             .show()
     }
 }
