@@ -45,6 +45,9 @@ class SlotLink private constructor(
 
     fun send(line: String) = write((line + "\n").toByteArray())
 
+    /** Raw text with no newline added (Python mode ends its lines with \r like a terminal). */
+    fun sendText(text: String) = write(text.toByteArray())
+
     /** Control keys for the MicroPython REPL: 3 = Ctrl-C (stop the program), 4 = Ctrl-D (soft reset, runs main.py). */
     fun sendRaw(vararg bytes: Int) = write(ByteArray(bytes.size) { bytes[it].toByte() })
 
