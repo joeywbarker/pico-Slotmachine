@@ -146,14 +146,15 @@ class Sound:
         self._raw = raw
         self.ring = memoryview(raw)[off:off + RING_BYTES]
         self.base = uctypes.addressof(self.ring)
-        self.pwm = PWM(Pin(pin))
-        self.pwm.freq(100_000)
+        # duty_u16 too: newer MicroPython only starts a PWM slice once both freq and duty are set.
+        self.pwm = PWM(Pin(pin), freq=100_000, duty_u16=0)
         s = (pin >> 1) & 7                           # PWM slice of GP0-GP29
         self.slice = PWM_BASE + 0x14 * s
         mem32[self.slice + 0x04] = 1 << 4            # DIV = 1.0
         self.cc = self.slice + 0x0C
         mem32[self.cc] = 0                           # line at 0 V: no carrier until a sound plays
         self.set_bits(bits)
+        mem32[self.slice] = 1                        # CSR: EN, free-running, no phase-correct, no invert
         self.ramp = 0                                # 0 = line at 0 V ... RAMP = line at mid level
         self.idle = 0                                # silent samples since the last sound
         _fill(self.ring, 0, HALF * 2, 0)
@@ -212,6 +213,20 @@ class Sound:
         self.shift = 24 - self.bits                  # 32767 * 256 >> shift = mid
         mem32[self.slice + 0x10] = (1 << self.bits) - 1   # TOP
         self.ramp = min(getattr(self, "ramp", 0), RAMP)
+
+    def diag(self):
+        """Raw register snapshot for SND:DIAG: PWM slice and DMA channel state."""
+        sl = self.slice
+        ch = self.dma
+        before = ch.read
+        time.sleep_ms(20)                            # ~160 samples at 8 kHz: READ should move
+        after = ch.read
+        return ("PWM_CSR=%d,DIV=0x%x,TOP=%d,CC=0x%x,CTR=%d,DMA_CH=%d,ACTIVE=%d,READ_MOVED=%d,"
+                "COUNT=%d,TIMER0=0x%x,RAMP=%d,PLAYING=%s" % (
+                    mem32[sl] & 0xFF, mem32[sl + 4] & 0xFFF, mem32[sl + 0x10] & 0xFFFF,
+                    mem32[sl + 0x0C] & 0xFFFFFFFF, mem32[sl + 8] & 0xFFFF, ch.channel,
+                    1 if ch.active() else 0, (after - before) & (RING_BYTES - 1), ch.count,
+                    mem32[DMA_TIMER0] & 0xFFFFFFFF, self.ramp, self.name or "-"))
 
     def carrier_khz(self):
         return machine_freq() // (1 << self.bits) // 1000

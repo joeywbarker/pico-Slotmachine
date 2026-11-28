@@ -2,7 +2,15 @@
 
 Service, calibration and diagnostics console for the one-Pico slot machine (3 servo reels + LED light show) over USB-C.
 
-## What's new (slot firmware 2.1.1): fixes the squeal
+## What's new (slot firmware 2.1.2): sound actually comes out
+
+- 2.1.1 reported `AUDIO=OK` and accepted every Play, but the speaker stayed silent: the Pico's PWM sound pin was
+  never switched on (newer MicroPython only starts a PWM slice once a duty value is set). 2.1.2 enables it directly.
+- New `SND:DIAG` console command prints the PWM and DMA state if sound is still missing.
+- Tap **Install controller** after updating so the Pico gets firmware 2.1.2.
+- Wiring that stopped the squeal: GP14 → ~600 Ω → amp L input, 22 nF capacitor from L to G, Pico GND → G.
+
+## Slot firmware 2.1.1: fixes the squeal
 
 - 2.1.0 squealed through the cabinet amp: its 122 kHz sound carrier beat against the class-D amp's own ~300 kHz
   clock. The carrier is now **488 kHz**, and the sound pin sits at **0 V with no carrier** whenever nothing has
@@ -34,4 +42,4 @@ to ground for cleaner sound.
 ## Install
 
 1. Download the **.apk** below (under *Assets*) and open it. It installs over the old version.
-2. Plug in the Pico, then on the **Diagnostics** tab tap **Install controller on the Pico** (slot firmware 2.1.1).
+2. Plug in the Pico, then on the **Diagnostics** tab tap **Install controller on the Pico** (slot firmware 2.1.2).
