@@ -25,7 +25,12 @@ object Pins {
         PinRole("RST", "RESET / door key"),
         PinRole("MOTOR", "Hopper motor output"),
         PinRole("AUD", "Sound out (to the amp)", pwm = true),
+        PinRole("VOLUP", "VOLUME + button"),
+        PinRole("VOLDN", "VOLUME − button"),
+        PinRole("KNOB", "Volume knob (GP26-GP28 only)"),
     )
+    /** Pins added after the first firmware: left out of commands for a Pico that doesn't report them. */
+    val LATER = setOf("AUD", "VOLUP", "VOLDN", "KNOB")
     val RESERVED = setOf(23, 24, 25)
     /** Every GPIO a pin can be put on (GP0-GP29 without the reserved ones). */
     val USABLE = (0..29).filter { it !in RESERVED }
@@ -43,9 +48,11 @@ object Pins {
         return out
     }
 
-    /** [withAudio] = false for firmware before 2.1.0, which doesn't know the AUD pin. */
+    /** Only sends the newer pins (AUD, VOLUP...) the Pico reported, so older firmware isn't sent keys it
+     *  doesn't know. [withAudio] = false for firmware before 2.1.0. */
     fun command(pins: Map<String, Int?>, withAudio: Boolean = true) =
-        "CFG:PINS:" + ROLES.filter { it.key != "AUD" || (withAudio && pins.containsKey("AUD")) }.joinToString(",") { "${it.key}=${pins[it.key] ?: -1}" }
+        "CFG:PINS:" + ROLES.filter { it.key !in LATER || (pins.containsKey(it.key) && (it.key != "AUD" || withAudio)) }
+            .joinToString(",") { "${it.key}=${pins[it.key] ?: -1}" }
 }
 
 /** What the Pico reported in its last STATE line. */
@@ -62,6 +69,7 @@ data class PicoState(
     val soundOn: Boolean? = null,     // null: firmware before 2.1.0 (no cabinet sound)
     val volume: Int = 2,              // 0-10
     val audio: String? = null,        // OK, OFF, NOPIN (no sound pin), NOFILES (sound.py missing)
+    val attractSound: Boolean? = null, // idle jingle every 2 min; null: firmware before 2.1.4
 ) {
     companion object {
         /** "STATE:MODE=DIAG,LEDS=200,...,PINS=0,2,4,...,TRIMS=1050,1950,1500,...": values without "=" belong to the key before. */
@@ -81,7 +89,8 @@ data class PicoState(
                 leds = one("LEDS").toInt(),
                 brightness = one("BRI").toInt(),
                 preset = one("PRESET"),
-                pins = Pins.ROLES.mapIndexed { i, r -> r.key to pinVals.getOrNull(i)?.takeIf { it >= 0 } }.toMap(),
+                // Only the roles this firmware reports (older firmware sends fewer pins).
+                pins = Pins.ROLES.take(pinVals.size).mapIndexed { i, r -> r.key to pinVals[i].takeIf { it >= 0 } }.toMap(),
                 trims = (0 until 3).map { r -> IntArray(3) { trimVals[r * 3 + it] } },
                 uptimeSec = one("UPTIME").toLong(),
                 dirty = fields["DIRTY"]?.firstOrNull() == "1",
@@ -89,6 +98,7 @@ data class PicoState(
                 soundOn = fields["SND"]?.firstOrNull()?.let { it == "1" },
                 volume = fields["VOL"]?.firstOrNull()?.toIntOrNull() ?: 2,
                 audio = fields["AUDIO"]?.firstOrNull(),
+                attractSound = fields["ATR"]?.firstOrNull()?.let { it == "1" },
             )
         }.getOrNull()
     }
@@ -120,8 +130,8 @@ data class Profile(
             val t = o.getJSONArray("trims")
             Profile(
                 o.getString("name"), o.getInt("leds"), o.getInt("brightness"), o.getString("preset"),
-                // A profile saved before the sound pin existed leaves the Pico's sound pin alone.
-                Pins.ROLES.filter { p.has(it.key) || it.key != "AUD" }
+                // A profile saved before a pin existed (sound, volume) leaves that pin on the Pico alone.
+                Pins.ROLES.filter { p.has(it.key) || it.key !in Pins.LATER }
                     .associate { r -> r.key to p.optInt(r.key, -1).takeIf { it >= 0 } },
                 (0 until 3).map { i -> t.getJSONArray(i).let { a -> IntArray(3) { a.getInt(it) } } },
             )

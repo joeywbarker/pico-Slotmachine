@@ -78,6 +78,7 @@ class MainActivity : Activity() {
     private lateinit var meter: TextView
     private lateinit var presetBox: LinearLayout
     private lateinit var soundToggle: Button
+    private lateinit var attractToggle: Button
     private lateinit var soundBar: SeekBar
     private lateinit var soundLabel: TextView
     private lateinit var soundNote: TextView
@@ -252,6 +253,12 @@ class MainActivity : Activity() {
                 ui.postDelayed(refresh, 300)
             }.also { controls += it }
             c.addView(soundToggle, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
+            attractToggle = plainButton("Attract jingle: —") {
+                val on = state?.attractSound ?: return@plainButton toast("Tap Install controller first: this Pico's program can't switch the jingle off.")
+                send(if (on) "SND:ATTRACT:OFF" else "SND:ATTRACT:ON")
+                ui.postDelayed(refresh, 300)
+            }.also { controls += it }
+            c.addView(attractToggle, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
             soundLabel = label("")
             c.addView(soundLabel, lp(top = 12))
             soundBar = SeekBar(this).apply { max = 10; progress = 2 }
@@ -791,6 +798,7 @@ class MainActivity : Activity() {
                 return
             }
             line.startsWith("EVT:MODE:") -> { log("< $line"); send("GET:STATE", quiet = true); return }
+            line.startsWith("EVT:VOL:") -> { log("< $line"); send("GET:STATE", quiet = true); return }
             line.startsWith("OK:") -> {
                 log("< $line")
                 when {
@@ -870,6 +878,11 @@ class MainActivity : Activity() {
         val on = s.soundOn
         soundToggle.text = when (on) { true -> "Sound: ON (tap to mute)"; false -> "Sound: OFF (tap to turn on)"; null -> "Sound: not in this program" }
         soundToggle.setBackgroundResource(if (on == true) R.drawable.bg_button_primary else R.drawable.bg_button_ghost)
+        attractToggle.text = when (s.attractSound) {
+            true -> "Attract jingle every 2 min: ON (tap to turn off)"
+            false -> "Attract jingle every 2 min: OFF (tap to turn on)"
+            null -> "Attract jingle: always on in this program"
+        }
         if (soundBar !in dragging) { soundBar.progress = s.volume; soundLabel.text = "Volume · ${s.volume} / 10" }
         soundNote.text = when {
             on == null -> "The Pico runs firmware without sound. Tap Install controller (Diagnostics tab) to add it."
@@ -894,6 +907,7 @@ class MainActivity : Activity() {
         reason.startsWith("RESERVED_PIN") -> "${reason.substringAfter(":")} is reserved on the Pico (GP23-GP25)."
         reason.startsWith("PWM_SLICE_SHARED") -> "Servos ${reason.substringAfter(":").replace(",", " and ")} share a PWM slice. Put each servo on a different pair (GP0, GP2, GP4...)."
         reason.startsWith("MISSING_PIN") -> "${reason.substringAfter(":")} needs a pin."
+        reason.startsWith("KNOB_NOT_ADC") -> "The volume knob has to be on GP26, GP27 or GP28 (the Pico's analog pins)."
         reason == "BAD_TRIM" -> "That trim isn't valid (needs Min ≤ Stop ≤ Max, 400-2600 µs)."
         reason == "UNKNOWN_PRESET" -> "The Pico doesn't know that light preset."
         reason == "UNKNOWN_CMD" -> "The Pico didn't understand that. Is its slot firmware up to date?"
@@ -1199,7 +1213,7 @@ class MainActivity : Activity() {
         private const val TRIM_MIN = 400
         private const val TRIM_MAX = 2600
         /** FW_VERSION in the combined/main.py this app ships. */
-        private const val BUNDLED_FW = "2.1.3"
+        private const val BUNDLED_FW = "2.1.4"
         private val SOUND_CLIPS = listOf(
             "jackpot_siren", "bonus_fanfare", "small_win", "payout_chime", "payout_shower", "near_miss", "loss_tone",
             "reel_start", "reel_tick", "reel_tick2", "reel_stop_1", "reel_stop_2", "reel_stop_3", "reels_stopped",

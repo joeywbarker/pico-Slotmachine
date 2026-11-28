@@ -2,7 +2,21 @@
 
 Service, calibration and diagnostics console for the one-Pico slot machine (3 servo reels + LED light show) over USB-C.
 
-## What's new (slot firmware 2.1.3): cleaner cabinet sound
+## What's new (slot firmware 2.1.4): volume on the cabinet
+
+- **VOLUME + / − buttons:** wire a button from **GP12** to GND (louder) and one from **GP13** to GND (quieter). Each press
+  moves the volume one step (0-10) and clicks so you can hear the level.
+- **Volume knob (optional):** a 10k-50k pot with its ends on 3V3 and GND and the middle pin on **GP26, GP27 or GP28**. Pick
+  that pin for *Volume knob* on the Calibration tab's pinout and tap Apply pins. The knob only changes the volume when
+  you turn it, so the app and buttons still work.
+- **No more beep-beep-beep:** the error beep (lever pulled with no bet) now plays at most once every 3 seconds, so a
+  noisy button wire can't make it chatter.
+- **Attract jingle switch:** the cabinet plays a short jingle by itself every 2 minutes while idle. The Cabinet sound card
+  now has a button to turn that off.
+- If the slot program ever stops with an error, the sound now shuts off, instead of looping the last bit of sound.
+- Save to Pico Flash keeps the volume after a power cycle. Tap **Install controller** so the Pico gets firmware 2.1.4.
+
+## Slot firmware 2.1.3: cleaner cabinet sound
 
 - Less hiss: the Pico now plays the clips at 16 kHz, smoothing between the 8 kHz samples, instead of holding each
   sample in a "staircase" that came out as fuzz and crackle.
@@ -58,4 +72,4 @@ to ground for cleaner sound.
 ## Install
 
 1. Download the **.apk** below (under *Assets*) and open it. It installs over the old version.
-2. Plug in the Pico, then on the **Diagnostics** tab tap **Install controller on the Pico** (slot firmware 2.1.3).
+2. Plug in the Pico, then on the **Diagnostics** tab tap **Install controller on the Pico** (slot firmware 2.1.4).
