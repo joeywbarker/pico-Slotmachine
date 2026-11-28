@@ -12,7 +12,7 @@ import java.io.IOException
 /**
  * USB serial link to the slot machine Pico running MicroPython.
  * Commands are newline-terminated text lines (PING, GET:STATE, SPIN:ALL...) read by main.py at 115200 baud.
- * [installMain] uses MicroPython's raw REPL to save a new main.py.
+ * [installFiles] uses MicroPython's raw REPL to save main.py, sound.py and the sfx/ clips.
  */
 class SlotLink private constructor(
     private val conn: UsbDeviceConnection,
@@ -77,45 +77,71 @@ class SlotLink private constructor(
         }
     }
 
-    private fun exec(code: String): String {
+    private fun exec(code: String): String = execOut(code).second
+
+    /** Runs [code] in the raw REPL -> (what it printed, its error text). */
+    private fun execOut(code: String): Pair<String, String> {
         write(code.toByteArray())
         write(byteArrayOf(4))
         readUntil("OK", 3000)
-        readUntil("\u0004", 5000)
+        val out = readUntil("\u0004", 5000)
         val err = readUntil("\u0004", 3000)
         readUntil(">", 1000)
-        return err
+        return out to err
     }
 
-    /** Saves [code] to the Pico as main.py and restarts it. [progress] gets 0..1. */
-    fun installMain(code: String, progress: (Float) -> Unit) {
+    private fun check(err: String) { if (err.isNotBlank()) throw IOException(err.trim().lines().last()) }
+
+    /**
+     * Saves [files] (path on the Pico -> bytes, folders made as needed) and restarts the program.
+     * A file whose size already matches is skipped, so re-installs only send main.py and sound.py.
+     * main.py and *.py files are always written. Data goes over as base64, 768 bytes per command.
+     */
+    fun installFiles(files: List<Pair<String, ByteArray>>, progress: (Float) -> Unit) {
         paused = true
         Thread.sleep(250)
         try {
-            write("\r\u0003\u0003".toByteArray())
-            Thread.sleep(150)
-            val junk = ByteArray(512)
-            while (conn.bulkTransfer(epIn, junk, junk.size, 100) > 0) Unit
-            pending.clear()
-            write("\r\u0001".toByteArray())
-            readUntil("raw REPL; CTRL-B to exit\r\n>", 3000)
-            exec("f=open('main.py','wb')").let { if (it.isNotBlank()) throw IOException(it.trim()) }
-            val bytes = code.toByteArray()
-            var off = 0
-            while (off < bytes.size) {
-                val chunk = bytes.copyOfRange(off, minOf(bytes.size, off + 256))
-                val lit = chunk.joinToString("") { "\\x%02x".format(it.toInt() and 0xFF) }
-                exec("f.write(b'$lit')").let { if (it.isNotBlank()) throw IOException(it.trim()) }
-                off += chunk.size
-                progress(off.toFloat() / bytes.size)
+            enterRawRepl()
+            check(exec("import os, binascii\nA=binascii.a2b_base64"))
+            val dirs = files.map { it.first.substringBeforeLast('/', "") }.filter { it.isNotEmpty() }.distinct()
+            dirs.forEach { d -> check(exec("try:\n os.mkdir('$d')\nexcept OSError:\n pass")) }
+            val sizes = mutableMapOf<String, Long>()
+            dirs.forEach { d ->
+                val (out, err) = execOut("for n in os.listdir('$d'):\n print(n, os.stat('$d/'+n)[6])")
+                check(err)
+                out.lines().forEach { ln -> ln.trim().split(" ").takeIf { it.size == 2 }?.let { sizes["$d/${it[0]}"] = it[1].toLongOrNull() ?: -1 } }
             }
-            exec("f.close()")
+            val todo = files.filter { (path, bytes) -> path.endsWith(".py") || sizes[path] != bytes.size.toLong() }
+            val total = todo.sumOf { it.second.size }.coerceAtLeast(1)
+            var sent = 0
+            for ((path, bytes) in todo) {
+                check(exec("f=open('$path','wb')"))
+                var off = 0
+                while (off < bytes.size) {
+                    val n = minOf(768, bytes.size - off)
+                    val b64 = android.util.Base64.encodeToString(bytes, off, n, android.util.Base64.NO_WRAP)
+                    check(exec("f.write(A('$b64'))"))
+                    off += n; sent += n
+                    progress(sent.toFloat() / total)
+                }
+                check(exec("f.close()"))
+            }
             write("\u0002".toByteArray())  // back to the normal REPL
             Thread.sleep(100)
             write("\u0004".toByteArray())  // soft reset: runs the new main.py
         } finally {
             paused = false
         }
+    }
+
+    private fun enterRawRepl() {
+        write("\r\u0003\u0003".toByteArray())
+        Thread.sleep(150)
+        val junk = ByteArray(512)
+        while (conn.bulkTransfer(epIn, junk, junk.size, 100) > 0) Unit
+        pending.clear()
+        write("\r\u0001".toByteArray())
+        readUntil("raw REPL; CTRL-B to exit\r\n>", 3000)
     }
 
     override fun close() {
