@@ -1,388 +1,155 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- Skeleton only: the tab contents are built in MainActivity. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:fillViewport="true">
+    android:orientation="vertical">
 
+    <!-- Persistent status bar: tap it to connect. -->
     <LinearLayout
+        android:id="@+id/statusBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="vertical"
+        android:background="?android:attr/selectableItemBackground"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
         android:paddingStart="18dp"
-        android:paddingTop="26dp"
+        android:paddingTop="18dp"
         android:paddingEnd="18dp"
-        android:paddingBottom="26dp">
+        android:paddingBottom="10dp">
+
+        <ImageView
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_launcher" />
 
         <LinearLayout
-            android:layout_width="match_parent"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
 
-            <ImageView
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:contentDescription="@null"
-                android:src="@drawable/ic_launcher" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-black"
+                android:text="@string/app_name"
+                android:textColor="@color/text"
+                android:textSize="22sp" />
 
             <LinearLayout
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="12dp"
-                android:layout_weight="1"
-                android:orientation="vertical">
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <View
+                    android:id="@+id/dot"
+                    android:layout_width="9dp"
+                    android:layout_height="9dp"
+                    android:background="@drawable/dot" />
 
                 <TextView
+                    android:id="@+id/status"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:fontFamily="sans-serif-black"
-                    android:text="@string/app_name"
-                    android:textColor="@color/text"
-                    android:textSize="26sp" />
+                    android:layout_marginStart="6dp"
+                    android:textColor="@color/text_dim"
+                    android:textSize="13sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/unsaved"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_button_ghost"
+            android:paddingStart="10dp"
+            android:paddingTop="5dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="5dp"
+            android:text="* Unsaved Changes"
+            android:textColor="@color/warn"
+            android:textSize="12sp"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/tabs"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:layout_marginStart="18dp"
+        android:layout_marginEnd="18dp"
+        android:orientation="horizontal" />
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <LinearLayout
+            android:id="@+id/pageBench"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical">
+
+            <ScrollView
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1">
 
                 <LinearLayout
-                    android:layout_width="wrap_content"
+                    android:id="@+id/benchBox"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <View
-                        android:id="@+id/dot"
-                        android:layout_width="9dp"
-                        android:layout_height="9dp"
-                        android:background="@drawable/dot" />
-
-                    <TextView
-                        android:id="@+id/status"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="6dp"
-                        android:text="Not connected"
-                        android:textColor="@color/text_dim"
-                        android:textSize="13sp" />
-                </LinearLayout>
-            </LinearLayout>
-
-            <Button
-                android:id="@+id/connect"
-                style="@style/ButtonGhost"
-                android:layout_width="wrap_content"
-                android:paddingStart="16dp"
-                android:paddingEnd="16dp"
-                android:text="Connect" />
-        </LinearLayout>
-
-        <!-- Reels -->
-        <LinearLayout style="@style/Card" android:layout_marginTop="22dp">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView style="@style/Eyebrow" android:text="Reels" />
-
-                <TextView
-                    android:id="@+id/controller"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:gravity="end"
-                    android:textColor="@color/text_dim"
-                    android:textSize="12sp" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:orientation="horizontal">
-
-                <Button
-                    android:id="@+id/spinAll"
-                    android:layout_width="0dp"
-                    android:layout_height="76dp"
-                    android:layout_weight="1.4"
-                    android:background="@drawable/bg_button_primary"
-                    android:fontFamily="sans-serif-black"
-                    android:stateListAnimator="@null"
-                    android:text="SPIN ALL"
-                    android:textColor="@color/text"
-                    android:textSize="22sp" />
-
-                <Button
-                    android:id="@+id/stopAll"
-                    android:layout_width="0dp"
-                    android:layout_height="76dp"
-                    android:layout_marginStart="10dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_button_stop"
-                    android:fontFamily="sans-serif-black"
-                    android:stateListAnimator="@null"
-                    android:text="STOP ALL"
-                    android:textColor="@color/text"
-                    android:textSize="18sp" />
-            </LinearLayout>
-
-            <!-- One column per reel: name, live state from the Pico, START and STOP. Built in MainActivity. -->
-            <LinearLayout
-                android:id="@+id/reels"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:orientation="horizontal" />
-
-            <TextView
-                android:id="@+id/speedLabel"
-                style="@style/Body"
-                android:layout_marginTop="16dp"
-                android:text="Spin speed" />
-
-            <SeekBar
-                android:id="@+id/speed"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:max="99" />
-
-            <Button
-                android:id="@+id/payout"
-                android:layout_width="match_parent"
-                android:layout_height="52dp"
-                android:layout_marginTop="14dp"
-                android:background="@drawable/bg_button_gold"
-                android:fontFamily="sans-serif-medium"
-                android:stateListAnimator="@null"
-                android:text="★  PAYOUT  ★"
-                android:textAllCaps="false"
-                android:textColor="#1A1200"
-                android:textSize="17sp" />
-
-            <TextView
-                style="@style/Body"
-                android:layout_marginTop="10dp"
-                android:text="With the app connected, the cabinet's START and STOP buttons drive the reels directly. Speed changes apply right away, even mid-spin." />
-        </LinearLayout>
-
-        <!-- Pachislo game (the stand-alone mode, played from the cabinet or from here) -->
-        <LinearLayout style="@style/Card">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView style="@style/Eyebrow" android:text="Pachislo game" />
-
-                <TextView
-                    android:id="@+id/gameMode"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:gravity="end"
-                    android:textColor="@color/text_dim"
-                    android:textSize="12sp" />
-            </LinearLayout>
-
-            <TextView
-                android:id="@+id/meter"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:background="@drawable/bg_field"
-                android:fontFamily="monospace"
-                android:gravity="center"
-                android:padding="12dp"
-                android:text="CREDIT --   BET -   GAMES --"
-                android:textColor="@color/warn"
-                android:textSize="17sp" />
-
-            <TextView
-                android:id="@+id/gameInfo"
-                style="@style/Body"
-                android:layout_marginTop="6dp"
-                android:gravity="center" />
-
-            <TextView style="@style/Eyebrow" android:layout_marginTop="14dp" android:text="Cabinet buttons run" />
-
-            <LinearLayout
-                android:id="@+id/modes"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="vertical" />
-
-            <LinearLayout
-                android:id="@+id/gameButtons"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:orientation="vertical" />
-
-            <TextView
-                android:id="@+id/oddsLabel"
-                style="@style/Body"
-                android:layout_marginTop="16dp"
-                android:text="Odds level" />
-
-            <SeekBar
-                android:id="@+id/odds"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:max="5" />
-
-            <TextView
-                style="@style/Body"
-                android:layout_marginTop="10dp"
-                android:text="Auto: the Pico plays the pachislo game by itself whenever this app isn't connected, and hands the buttons to the app when it is. In the game, BET adds play tokens (1-3), LEVER spins, STOP 1-3 stop each reel. Credits are pretend tokens for fun only." />
-        </LinearLayout>
-
-        <!-- Lights -->
-        <LinearLayout style="@style/Card">
-
-            <TextView style="@style/Eyebrow" android:text="Light show" />
-
-            <LinearLayout
-                android:id="@+id/shows"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:orientation="vertical" />
-
-            <TextView style="@style/Eyebrow" android:layout_marginTop="16dp" android:text="Effects" />
-
-            <LinearLayout
-                android:id="@+id/effects"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:orientation="vertical" />
-
-            <TextView style="@style/Eyebrow" android:layout_marginTop="16dp" android:text="My patterns" />
-
-            <LinearLayout
-                android:id="@+id/presets"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:orientation="vertical" />
-
-            <Button
-                android:id="@+id/newPattern"
-                style="@style/ButtonGhost"
-                android:layout_width="match_parent"
-                android:layout_marginTop="8dp"
-                android:text="＋  New light pattern" />
-
-            <TextView
-                android:id="@+id/brightLabel"
-                style="@style/Body"
-                android:layout_marginTop="16dp"
-                android:text="Brightness" />
-
-            <SeekBar
-                android:id="@+id/brightness"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:max="95" />
-
-            <TextView style="@style/Eyebrow" android:layout_marginTop="16dp" android:text="LED count" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <EditText
-                    android:id="@+id/ledCount"
-                    android:layout_width="0dp"
-                    android:layout_height="44dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_field"
-                    android:hint="e.g. 230"
-                    android:imeOptions="actionDone"
-                    android:inputType="number"
-                    android:maxLength="4"
-                    android:paddingStart="12dp"
-                    android:paddingEnd="12dp"
-                    android:textColor="@color/text"
-                    android:textColorHint="@color/text_dim"
-                    android:textSize="15sp" />
-
-                <Button
-                    android:id="@+id/ledSet"
-                    style="@style/ButtonGhost"
-                    android:layout_width="wrap_content"
-                    android:layout_marginStart="8dp"
+                    android:orientation="vertical"
                     android:paddingStart="18dp"
                     android:paddingEnd="18dp"
-                    android:text="Set" />
+                    android:paddingBottom="14dp" />
+            </ScrollView>
 
-                <Button
-                    android:id="@+id/ruler"
-                    style="@style/ButtonGhost"
-                    android:layout_width="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:paddingStart="14dp"
-                    android:paddingEnd="14dp"
-                    android:text="Show ruler" />
-            </LinearLayout>
-
-            <TextView
-                style="@style/Body"
-                android:layout_marginTop="8dp"
-                android:text="Show ruler lights every 10th LED red, every 50th blue and every 100th green for 30 seconds. The last lit LED is your count. The Pico remembers the number you set." />
+            <!-- Reel controls sit in the bottom half, in thumb reach. -->
+            <LinearLayout
+                android:id="@+id/benchControls"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="14dp" />
         </LinearLayout>
 
-        <!-- Pico -->
-        <LinearLayout style="@style/Card">
+        <ScrollView
+            android:id="@+id/pageCal"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone">
 
-            <TextView style="@style/Eyebrow" android:text="Pico" />
-
-            <TextView
-                android:id="@+id/console"
+            <LinearLayout
+                android:id="@+id/calBox"
                 android:layout_width="match_parent"
-                android:layout_height="140dp"
-                android:layout_marginTop="10dp"
-                android:background="@drawable/bg_field"
-                android:fontFamily="monospace"
-                android:gravity="bottom"
-                android:padding="10dp"
-                android:textColor="@color/text_dim"
-                android:textIsSelectable="true"
-                android:textSize="11sp" />
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:paddingBottom="26dp" />
+        </ScrollView>
 
-            <Button
-                android:id="@+id/install"
-                style="@style/ButtonGhost"
+        <ScrollView
+            android:id="@+id/pageDiag"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/diagBox"
                 android:layout_width="match_parent"
-                android:layout_marginTop="10dp"
-                android:text="Install controller on the Pico" />
-
-            <Button
-                android:id="@+id/restart"
-                style="@style/ButtonGhost"
-                android:layout_width="match_parent"
-                android:layout_marginTop="8dp"
-                android:text="Restart the program on the Pico" />
-
-            <Button
-                android:id="@+id/pinMap"
-                style="@style/ButtonGhost"
-                android:layout_width="match_parent"
-                android:layout_marginTop="8dp"
-                android:text="Pin map (which GPIO does what)" />
-
-            <TextView
-                style="@style/Body"
-                android:layout_marginTop="8dp"
-                android:text="The Pico needs MicroPython. Install copies the one-Pico slot program (reels + lights) onto it as main.py." />
-        </LinearLayout>
-    </LinearLayout>
-</ScrollView>
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:paddingBottom="26dp" />
+        </ScrollView>
+    </FrameLayout>
+</LinearLayout>

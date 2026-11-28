@@ -11,7 +11,7 @@ import java.io.IOException
 
 /**
  * USB serial link to the slot machine Pico running MicroPython.
- * Commands are plain text lines ("start", "show rainbow"...) read by main.py.
+ * Commands are newline-terminated text lines (PING, GET:STATE, SPIN:ALL...) read by main.py at 115200 baud.
  * [installMain] uses MicroPython's raw REPL to save a new main.py.
  */
 class SlotLink private constructor(
@@ -43,7 +43,7 @@ class SlotLink private constructor(
         }
     }.apply { isDaemon = true; start() }
 
-    fun send(line: String) = write((line + "\r\n").toByteArray())
+    fun send(line: String) = write((line + "\n").toByteArray())
 
     /** Control keys for the MicroPython REPL: 3 = Ctrl-C (stop the program), 4 = Ctrl-D (soft reset, runs main.py). */
     fun sendRaw(vararg bytes: Int) = write(ByteArray(bytes.size) { bytes[it].toByte() })

@@ -34,7 +34,9 @@ Nothing has been tested on real hardware yet.
 
 ## Pico Slot phone app
 
-[`android/`](android/) is a standalone Android controller for the one-Pico build: SPIN, STOP 1-3, PAYOUT, light show picker,
-effects, speed and brightness sliders, and one-tap install of `combined/main.py` onto the Pico.
+[`android/`](android/) is the service console for the one-Pico build, in three tabs: **Bench & Play** (SPIN ALL / STOP ALL /
+STOP 1-3, light presets, brightness, mode), **Calibration** (servo trims with JOG, pin mapper, LED count, Save to Pico Flash,
+profiles) and **Diagnostics** (button monitor, LED strip tests, Reboot to BOOTSEL & Open Pico Flasher, install of
+`combined/main.py`, serial console). It speaks the newline protocol described in [`combined/README.md`](combined/README.md).
 Download the newest `PicoSlot-v1.0.N.apk` from [Releases](https://github.com/joeywbarker/pico-Slotmachine/releases/latest).
 Updates install over the previous version.

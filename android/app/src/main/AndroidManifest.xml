@@ -3,6 +3,11 @@
 
     <uses-feature android:name="android.hardware.usb.host" android:required="true" />
 
+    <!-- So "Reboot to BOOTSEL & Open Pico Flasher" can find Pico Flasher on Android 11+. -->
+    <queries>
+        <package android:name="com.picoflasher.app" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"

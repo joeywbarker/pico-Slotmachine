@@ -7,6 +7,8 @@ on:
   push:
     branches: [main]
     paths: ["android/**", "combined/**", ".github/workflows/android.yml", ".github/RELEASE_NOTES.md"]
+  pull_request:
+    paths: ["android/**", "combined/**", ".github/workflows/android.yml"]
   workflow_dispatch:
 
 permissions:
@@ -35,6 +37,7 @@ jobs:
           name: PicoSlot-v${{ env.VERSION }}
           path: PicoSlot-v${{ env.VERSION }}.apk
       - name: Publish this version
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: app-v${{ env.VERSION }}
