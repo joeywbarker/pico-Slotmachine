@@ -5,7 +5,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** One pin the firmware knows about: protocol key (S1, LED...), label, and whether it may be left unused. */
-data class PinRole(val key: String, val label: String, val required: Boolean = false, val servo: Boolean = false)
+data class PinRole(val key: String, val label: String, val required: Boolean = false, val servo: Boolean = false,
+                   val pwm: Boolean = servo)
 
 object Pins {
     /** Same order as PINS= in the Pico's STATE line. */
@@ -23,6 +24,7 @@ object Pins {
         PinRole("CASH", "CASH OUT button"),
         PinRole("RST", "RESET / door key"),
         PinRole("MOTOR", "Hopper motor output"),
+        PinRole("AUD", "Sound out (to the amp)", pwm = true),
     )
     val RESERVED = setOf(23, 24, 25)
     /** Every GPIO a pin can be put on (GP0-GP29 without the reserved ones). */
@@ -30,9 +32,9 @@ object Pins {
 
     fun slice(gp: Int) = (gp shr 1) and 7
 
-    /** Pairs of servos that share an RP2040 PWM slice, e.g. "S1 + S2 share PWM slice 0". */
+    /** Pairs of servos (or a servo and the sound pin) that share an RP2040 PWM slice, e.g. "S1 + S2 share PWM slice 0". */
     fun sliceWarnings(pins: Map<String, Int?>): List<String> {
-        val servos = ROLES.filter { it.servo }.mapNotNull { r -> pins[r.key]?.let { r.key to it } }
+        val servos = ROLES.filter { it.pwm }.mapNotNull { r -> pins[r.key]?.let { r.key to it } }
         val out = mutableListOf<String>()
         for (i in servos.indices) for (j in i + 1 until servos.size) {
             if (slice(servos[i].second) == slice(servos[j].second))
@@ -41,8 +43,9 @@ object Pins {
         return out
     }
 
-    fun command(pins: Map<String, Int?>) =
-        "CFG:PINS:" + ROLES.joinToString(",") { "${it.key}=${pins[it.key] ?: -1}" }
+    /** [withAudio] = false for firmware before 2.1.0, which doesn't know the AUD pin. */
+    fun command(pins: Map<String, Int?>, withAudio: Boolean = true) =
+        "CFG:PINS:" + ROLES.filter { it.key != "AUD" || (withAudio && pins.containsKey("AUD")) }.joinToString(",") { "${it.key}=${pins[it.key] ?: -1}" }
 }
 
 /** What the Pico reported in its last STATE line. */
@@ -56,6 +59,9 @@ data class PicoState(
     val uptimeSec: Long,
     val dirty: Boolean,
     val continuous: Boolean,
+    val soundOn: Boolean? = null,     // null: firmware before 2.1.0 (no cabinet sound)
+    val volume: Int = 7,              // 0-10
+    val audio: String? = null,        // OK, OFF, NOPIN (no sound pin), NOFILES (sound.py missing)
 ) {
     companion object {
         /** "STATE:MODE=DIAG,LEDS=200,...,PINS=0,2,4,...,TRIMS=1050,1950,1500,...": values without "=" belong to the key before. */
@@ -80,6 +86,9 @@ data class PicoState(
                 uptimeSec = one("UPTIME").toLong(),
                 dirty = fields["DIRTY"]?.firstOrNull() == "1",
                 continuous = fields["SERVO"]?.firstOrNull() != "POS",
+                soundOn = fields["SND"]?.firstOrNull()?.let { it == "1" },
+                volume = fields["VOL"]?.firstOrNull()?.toIntOrNull() ?: 7,
+                audio = fields["AUDIO"]?.firstOrNull(),
             )
         }.getOrNull()
     }
@@ -96,8 +105,8 @@ data class Profile(
         .put("trims", JSONArray().apply { trims.forEach { t -> put(JSONArray().apply { t.forEach { put(it) } }) } })
 
     /** Commands that put these settings on the Pico live (Save to Pico Flash keeps them). */
-    fun commands(): List<String> = listOf(
-        "CFG:LEDS:$leds", "LED:BRI:$brightness", "LED:PRESET:$preset", Pins.command(pins),
+    fun commands(withAudio: Boolean = true): List<String> = listOf(
+        "CFG:LEDS:$leds", "LED:BRI:$brightness", "LED:PRESET:$preset", Pins.command(pins, withAudio),
     ) + trims.mapIndexed { i, t -> "CFG:TRIM:${i + 1}:${t[0]},${t[1]},${t[2]}" }
 
     companion object {
@@ -111,7 +120,9 @@ data class Profile(
             val t = o.getJSONArray("trims")
             Profile(
                 o.getString("name"), o.getInt("leds"), o.getInt("brightness"), o.getString("preset"),
-                Pins.ROLES.associate { r -> r.key to p.optInt(r.key, -1).takeIf { it >= 0 } },
+                // A profile saved before the sound pin existed leaves the Pico's sound pin alone.
+                Pins.ROLES.filter { p.has(it.key) || it.key != "AUD" }
+                    .associate { r -> r.key to p.optInt(r.key, -1).takeIf { it >= 0 } },
                 (0 until 3).map { i -> t.getJSONArray(i).let { a -> IntArray(3) { a.getInt(it) } } },
             )
         }.getOrNull()

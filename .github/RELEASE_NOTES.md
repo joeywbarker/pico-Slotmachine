@@ -2,30 +2,25 @@
 
 Service, calibration and diagnostics console for the one-Pico slot machine (3 servo reels + LED light show) over USB-C.
 
-## What's new (slot firmware 2.0.0)
+## What's new (slot firmware 2.1.0): cabinet sound
 
-- **The cabinet starts on its own.** At power-up the Pico loads its saved settings (`config.json`) and goes straight
-  into Standalone pachislo mode. Nothing waits for the phone.
-- **The app reads the Pico, not the other way round.** On connect it asks `PING` and `GET:STATE` and fills every slider,
-  pin dropdown and LED count from the Pico's answer. A status bar shows `Connected (FW v2.0.0 • up 1h 02m)`, and
-  **\* Unsaved Changes** whenever the live settings differ from the Pico's flash.
-- **3 tabs:**
-  - **Bench & Play:** SPIN ALL / STOP ALL and STOP 1-3 in thumb reach with haptics, light preset chips, master
-    brightness, spin speed, Standalone / Diagnostic mode, the pachislo meter and your custom light patterns.
-  - **Calibration:** Min / Max / Stop servo trims per reel with JOG buttons, a pin mapper that greys out used GPIOs,
-    blocks GP23-25 and warns about servos sharing a PWM slice, LED count and ruler, **Save to Pico Flash**,
-    **Reset Defaults**, and named profiles kept on the phone.
-  - **Diagnostics:** live button monitor (Diagnostic Mode), red / green / blue / walking pixel / blackout strip tests,
-    **Reboot to BOOTSEL & Open Pico Flasher**, Install controller, and a collapsible serial console with a send box.
-- **Flash is only written when you tap Save** (or Reset Defaults).
-- **LEDs:** brightness is a 0-255 cap (default 100, about 40%), and the strip is driven by PIO + DMA in the background.
+- **Sound effects from the cabinet speaker.** The Pico plays 20 clips (reel start, ticks, each reel stop, near miss,
+  win, bonus fanfare, jackpot siren, coins, payout, error, attract jingle) from its own flash out of **GP12** into the
+  cabinet amp. The phone plays nothing.
+- **Cabinet sound card** on Bench & Play: sound on/off, volume 0-10 and a test player for every clip. On/off and
+  volume are kept by **Save to Pico Flash**.
+- **Install controller** now also copies `sound.py` and the `sfx/` clips. The first install takes a minute or two;
+  later installs skip clips that are already there.
+- New pin **Sound out (AUD)** in the pin mapper (default GP12, must not share a PWM slice with a servo).
 
-## Wiring change
+## Wiring the amp (TDA1517P)
 
-Default servo pins are now **GP0 / GP2 / GP4** (one per PWM slice) and **MAX BET moves to GP1**. Move the reel 2 and
-reel 3 servo signal wires and the MAX BET wire, or pick your own pins on the Calibration tab and Save.
+GP12 → 1 kΩ → (10 nF to GND) → 1 µF → amp IN. Pico GND to the amp's input GND. The amp runs from its own 12 V supply.
+Full diagram in `combined/README.md`, *Cabinet sound*.
+
+Not yet run on the cabinet: the sound player was checked in a desktop simulation only.
 
 ## Install
 
 1. Download the **.apk** below (under *Assets*) and open it. It installs over the old version.
-2. Plug in the Pico, then on the **Diagnostics** tab tap **Install controller on the Pico** (slot firmware 2.0.0).
+2. Plug in the Pico, then on the **Diagnostics** tab tap **Install controller on the Pico** (slot firmware 2.1.0).

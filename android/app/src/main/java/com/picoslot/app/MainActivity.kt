@@ -76,6 +76,11 @@ class MainActivity : Activity() {
     private lateinit var speedLabel: TextView
     private lateinit var meter: TextView
     private lateinit var presetBox: LinearLayout
+    private lateinit var soundToggle: Button
+    private lateinit var soundBar: SeekBar
+    private lateinit var soundLabel: TextView
+    private lateinit var soundNote: TextView
+    private lateinit var clipPicker: Spinner
     private var presets = mutableListOf<Preset>()
     private val uses = mutableMapOf<String, String>()
     private val dragging = mutableSetOf<SeekBar>()
@@ -232,6 +237,41 @@ class MainActivity : Activity() {
             }
         }
 
+        // Cabinet sound: everything here plays out of the cabinet's speaker, never the phone.
+        card(box, "Cabinet sound", "Sound effects play from the cabinet speaker (the Pico's sound pin into the amp). " +
+            "The phone stays silent.").also { c ->
+            soundNote = label("").apply { setTextColor(getColor(R.color.warn)) }
+            c.addView(soundNote, lp(top = 4))
+            soundToggle = plainButton("Sound: —") {
+                val on = state?.soundOn ?: return@plainButton toast("This Pico's program has no sound yet. Install controller first.")
+                send(if (on) "SND:OFF" else "SND:ON")
+                ui.postDelayed(refresh, 300)
+            }.also { controls += it }
+            c.addView(soundToggle, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
+            soundLabel = label("")
+            c.addView(soundLabel, lp(top = 12))
+            soundBar = SeekBar(this).apply { max = 10; progress = 7 }
+            c.addView(soundBar, lp(top = 4))
+            seek(soundBar, { "Volume · $it / 10" }, soundLabel) { v, final ->
+                if (final) { send("SND:VOL:$v"); ui.postDelayed(refresh, 300) }
+            }
+            val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            clipPicker = Spinner(this).apply {
+                adapter = object : android.widget.ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, SOUND_CLIPS) {
+                    override fun getView(pos: Int, convert: View?, parent: ViewGroup) =
+                        (super.getView(pos, convert, parent) as TextView).apply { setTextColor(getColor(R.color.text)); textSize = 13f }
+                }
+                setBackgroundResource(R.drawable.bg_field)
+            }
+            controls += clipPicker
+            line.addView(clipPicker, LinearLayout.LayoutParams(0, dp(44), 1f))
+            line.addView(plainButton("▶ Play", 13f) { send("SND:TEST:${clipPicker.selectedItem}") }.also { controls += it },
+                LinearLayout.LayoutParams(dp(84), dp(44)).apply { marginStart = dp(8) })
+            line.addView(plainButton("■", 13f) { send("SND:STOP") }.also { controls += it },
+                LinearLayout.LayoutParams(dp(52), dp(44)).apply { marginStart = dp(8) })
+            c.addView(line, lp(top = 10))
+        }
+
         // Pachislo game (STANDALONE)
         card(box, "Pachislo game", "Works in Standalone Mode. Credits are pretend play tokens.").also { c ->
             meter = TextView(this).apply {
@@ -361,7 +401,7 @@ class MainActivity : Activity() {
             line.addView(plainButton("Undo pin edits") { pinDraftEdited = false; state?.let { loadPins(it.pins) } },
                 LinearLayout.LayoutParams(0, dp(44), 1f))
             line.addView(styledButton("Apply pins", R.drawable.bg_button_primary, 14f) {
-                send(Pins.command(pinDraft)); pinDraftEdited = false
+                send(Pins.command(pinDraft, state?.audio != null)); pinDraftEdited = false
             }.also { controls += it }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginStart = dp(8) })
             c.addView(line, lp(top = 12))
         }
@@ -492,7 +532,7 @@ class MainActivity : Activity() {
         if (list.isEmpty()) return toast("No profiles yet. Save one first.")
         AlertDialog.Builder(this).setTitle("Load profile")
             .setItems(list.map { "${it.name} · ${it.leds} LEDs" }.toTypedArray()) { _, i ->
-                list[i].commands().forEach { send(it) }
+                list[i].commands(state?.audio != null).forEach { send(it) }
                 toast("Sent \"${list[i].name}\" to the Pico. Tap Save to Pico Flash to keep it.")
             }
             .setNeutralButton("Delete…") { _, _ ->
@@ -789,9 +829,25 @@ class MainActivity : Activity() {
         markChip(s.preset)
         if (briBar !in dragging) { briBar.progress = s.brightness; briLabel.text = "Master brightness · ${s.brightness} / 255 (${s.brightness * 100 / 255}%)" }
         if (!ledCount.hasFocus()) ledCount.setText(s.leds.toString())
+        showSound(s)
         for (r in 0 until 3) showTrim(r, s.trims[r])
         if (!pinDraftEdited) loadPins(s.pins) else refreshPins()
         if (firstState) log("Settings loaded from the Pico: ${s.leds} LEDs, brightness ${s.brightness}, show \"${s.preset}\", ${s.mode.lowercase()} mode.")
+    }
+
+    private fun showSound(s: PicoState) {
+        val on = s.soundOn
+        soundToggle.text = when (on) { true -> "Sound: ON (tap to mute)"; false -> "Sound: OFF (tap to turn on)"; null -> "Sound: not in this program" }
+        soundToggle.setBackgroundResource(if (on == true) R.drawable.bg_button_primary else R.drawable.bg_button_ghost)
+        if (soundBar !in dragging) { soundBar.progress = s.volume; soundLabel.text = "Volume · ${s.volume} / 10" }
+        soundNote.text = when {
+            on == null -> "The Pico runs firmware without sound. Tap Install controller (Diagnostics tab) to add it."
+            s.audio == "NOFILES" -> "sound.py isn't on the Pico. Tap Install controller (Diagnostics tab)."
+            s.audio == "NOPIN" -> "No sound pin set. Pick one for \"Sound out\" on the Calibration tab (default GP12)."
+            s.audio == "OFF" -> "The sound player didn't start on the Pico. See the serial console for the SOUND: line."
+            else -> ""
+        }
+        soundNote.visibility = if (soundNote.text.isEmpty()) View.GONE else View.VISIBLE
     }
 
     /** "GAME <state> <credits> <bet> <games> <bonus left> <odds> <mode>" */
@@ -938,19 +994,27 @@ class MainActivity : Activity() {
 
     private fun confirmInstall() {
         confirm("Install the slot controller v$BUNDLED_FW?",
-            "This replaces main.py on the Pico with the one-Pico slot program this app carries. Saved settings in config.json " +
-                "are kept. Default servo pins are GP0 / GP2 / GP4.", "Install") { install() }
+            "This replaces main.py on the Pico with the one-Pico slot program this app carries, and copies sound.py and the " +
+                "sfx/ sound clips for the cabinet speaker. Saved settings in config.json are kept. Default servo pins are " +
+                "GP0 / GP2 / GP4, sound out is GP12.", "Install") { install() }
     }
 
     private fun install() {
         val l = link ?: return toast("Not connected.")
-        val code = assets.open("main.py").use { String(it.readBytes()) }
+        // sound.py and the sfx/ clips go first, main.py last, so a cut-off install never runs a half-written main.py.
+        val files = mutableListOf<Pair<String, ByteArray>>()
+        files += "sound.py" to assets.open("sound.py").use { it.readBytes() }
+        assets.list("sfx").orEmpty().filter { it.endsWith(".wav") }.sorted().forEach { n ->
+            files += "sfx/$n" to assets.open("sfx/$n").use { it.readBytes() }
+        }
+        files += "main.py" to assets.open("main.py").use { it.readBytes() }
         ui.removeCallbacks(poll)
-        log("Installing controller (${code.length / 1024} KB)…")
+        log("Installing controller + ${files.size - 2} sound clips (${files.sumOf { it.second.size } / 1024} KB). " +
+            "Clips already on the Pico are skipped; the first install takes a minute or two.")
         worker.execute {
             val msg = try {
                 var last = -1
-                l.installMain(code) { p ->
+                l.installFiles(files) { p ->
                     val pct = (p * 100).toInt() / 10 * 10
                     if (pct != last) { last = pct; runOnUiThread { status.text = "Installing… $pct%" } }
                 }
@@ -1065,7 +1129,11 @@ class MainActivity : Activity() {
         private const val TRIM_MIN = 400
         private const val TRIM_MAX = 2600
         /** FW_VERSION in the combined/main.py this app ships. */
-        private const val BUNDLED_FW = "2.0.0"
+        private const val BUNDLED_FW = "2.1.0"
+        private val SOUND_CLIPS = listOf(
+            "jackpot_siren", "bonus_fanfare", "small_win", "payout_chime", "payout_shower", "near_miss", "loss_tone",
+            "reel_start", "reel_tick", "reel_tick2", "reel_stop_1", "reel_stop_2", "reel_stop_3", "reels_stopped",
+            "coin_drop", "coin_clink2", "coin_rattle", "button_click", "error_beep", "attract_loop")
         private const val FLASHER_PACKAGE = "com.picoflasher.app"
         private const val FLASHER_ACTION = "com.picoflasher.action.FLASH"
     }

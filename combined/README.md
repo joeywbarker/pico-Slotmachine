@@ -22,6 +22,7 @@ RP2040 PWM slices (slice = GP ÷ 2, so GP0+GP1 or GP2+GP3 are refused), and GP23
 | Spin LEVER / spin button (`BS`) | **GP3** and G |
 | MAX BET button | **GP1** and G |
 | RESET / door-key switch | **GP5** and G |
+| Sound out (`AUD`) | **GP12** → 1 kΩ / 10 nF filter → amp input, see *Cabinet sound* below |
 | LED strip DIN | **GP15** → 74AHCT125 level shifter → 330 Ω → strip DIN (a short wire straight from GP15 often works for a bench test) |
 | Servo red (+) and LED strip 5V | **+5V of the separate supply**, never the Pico's 3V3 |
 | Servo brown (−), LED strip GND, supply − | joined together and to a Pico **G** pin |
@@ -32,6 +33,49 @@ If the Pico still has an old `pins.json` with servos on GP0/GP1/GP2, it is refus
 **Power:** one 5 V supply can feed both. 100 LEDs at the 35% brightness cap draw about 2 A and three MG90S servos can spike past 1 A,
 so use **5 V, 6 A or more**, with a 1000 µF capacitor at the strip input and a 470-1000 µF capacitor across the servo rail.
 Inject power at both ends of a long strip.
+
+## Cabinet sound
+
+The sound effects come out of the **cabinet speaker**, not the phone. `sound.py` plays the clips in `sfx/` (8 kHz mono
+16-bit WAV, 20 clips, 342 KB on the Pico's flash) as PWM audio on one pin: a 122 kHz PWM carrier with 1024 levels,
+fed by DMA at 8000 samples a second, so the reels, buttons and LEDs never wait on it. A filter turns it into a normal
+line-level signal for the amp (a TDA1517P board in this cabinet, 12 V):
+
+```
+GP12 ──[ 1 kΩ ]──┬──[ 1 µF ]──► amp IN (L, and R too if you want both speakers)
+                 │
+              [ 10 nF ]          (1 k + 10 nF ≈ 16 kHz low-pass: removes the 122 kHz PWM)
+                 │
+Pico GND ────────┴────────────► amp signal / input GND
+amp + and − ◄── the 12 V supply (its − also joins the Pico GND through the input GND)
+```
+
+- The **1 µF** blocks the 1.65 V the line idles at. Leave it out if the amp board already has input capacitors
+  (most TDA1517P boards have 220 nF-1 µF on IN).
+- Too loud even at volume 1, or crackly at the top? Put a **10 kΩ pot** after the filter (ends to the filter node and
+  GND, wiper to the 1 µF).
+- A bare TDA1517P chip (not a board) also needs its MODE pin (8) high to play; check the board photo before wiring.
+- The sound pin must not share a PWM slice with a servo (GP12 is slice 6; the servos use 0-2). `Not used` turns sound off.
+
+Which clip plays when (only one plays at a time; a higher-priority clip cuts off a lower one, results wait for the
+reel-stop click):
+
+| Event | Clip |
+|---|---|
+| BET from a free token / from the credit meter / MAX BET | `coin_drop` / `coin_clink2` / `coin_rattle` |
+| Lever with no bet | `error_beep` (also every `ERR:` reply) |
+| Lever (spin) | `reel_start`, then `reel_tick` looping while reels spin |
+| STOP 1 / 2 / 3 | `reel_stop_1` / `reel_stop_2` / `reel_stop_3` (`reel_tick2` on the last reel of a "reach") |
+| All reels stopped in Diagnostic Mode | `reels_stopped` |
+| Loss / near miss (reach, or two the same on the line) | `loss_tone` / `near_miss` |
+| Win / bonus-game win | `small_win` / `payout_chime` |
+| REGULAR bonus / BIG bonus | `bonus_fanfare` / `jackpot_siren` |
+| CASH OUT, payout show, hopper | `payout_shower` |
+| RESET key, odds change, volume change | `button_click` |
+| Idle in attract | `attract_loop` 5 s after power-up, then every 2 minutes (`ATTRACT_SOUND_MS`, 0 = never) |
+
+Protocol: `SND:ON`, `SND:OFF`, `SND:VOL:<0-10>`, `SND:TEST:<clip>`, `SND:STOP`; `GET:STATE` adds
+`SND=<0|1>,VOL=<0-10>,AUDIO=<OK|OFF|NOPIN|NOFILES>`. On/off and volume are saved with the other settings by `CFG:SAVE`.
 
 ## Load it
 
@@ -148,6 +192,11 @@ is mapped on a curve (`SLOWEST_US` at 1%, the reel's max trim at 100%). 50% is a
 The payout and the pachislo credits are novelty effects only: no real gambling or money.
 
 ## Status
+
+Firmware 2.1.0 adds cabinet sound. The player (`sound.py`) was checked in a desktop simulation: clips come out
+sample-for-sample, priorities, queueing and loops behave, and it starts within 64 ms. It **has not been run on a Pico or
+heard through your amp yet**: the PWM/DMA register setup and the TDA1517P wiring are the parts to check first.
+
 
 Firmware 2.0.0 (config.json, service protocol, PWM-slice checks, PIO/DMA LEDs, non-blocking payout wiggle) was checked
 in a computer simulation of the Pico: protocol replies, config save/reload/checksum, pin validation, DIAG timeout and
