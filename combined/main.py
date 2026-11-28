@@ -22,6 +22,7 @@
 #   CFG:SAVE                   CFG:RESET            SYS:BOOTSEL
 #   SND:ON   SND:OFF   SND:VOL:<0-10>   SND:TEST:<clip name, e.g. jackpot_siren>   SND:STOP
 #   SND:PWM:<8|9|10>           sound carrier 488 / 244 / 122 kHz
+#   SND:DIAG                   PWM / DMA register snapshot for troubleshooting
 # PINS in STATE are in the order S1 S2 S3 LED B1 B2 B3 BS BET MAXBET CASH RST MOTOR AUD (-1 = not used);
 # TRIMS are min,max,stop for reel 1, then 2, then 3. Protocol changes are live at once, but only
 # CFG:SAVE (or CFG:RESET) writes flash.
@@ -60,7 +61,7 @@ try:
 except Exception:
     _poll = None
 
-FW_VERSION = "2.1.1"
+FW_VERSION = "2.1.2"
 VERSION = 5              # older apps check this with "ping" -> "HELLO picoslot 5"
 
 # "continuous" = 360 degree MG90S (spins forever, no position control)
@@ -1950,6 +1951,10 @@ def _protocol(head, sub, parts):
             if SND[0]:
                 SND[0].silence()
             return "OK:SND=STOP"
+        if sub == "DIAG":
+            if not SND[0]:
+                raise ProtoError("AUDIO_" + audio_status())
+            return "OK:DIAG:" + SND[0].diag()
         if sub == "PWM":                           # carrier: 8 = 488 kHz, 9 = 244 kHz, 10 = 122 kHz
             b = int(parts[2])
             if b not in (8, 9, 10):
