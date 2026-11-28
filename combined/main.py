@@ -24,6 +24,14 @@
 #   SND:PWM:<8|9|10>           sound carrier 488 / 244 / 122 kHz
 #   SND:ATTRACT:<ON|OFF>       the idle attract jingle (every 2 minutes)
 #   SND:DIAG                   PWM / DMA register snapshot for troubleshooting
+#   Sound editor (2.2.0): every game moment ("event", named after its built-in clip) plays the clip that
+#   sounds.json maps it to, or its built-in clip when it has no entry. "" = that moment stays silent.
+#   SND:CLIPS                  -> OK:CLIPS:FREE=<bytes>:<clip>=<bytes>,...   (every .wav in sfx/)
+#   SND:MAPS                   -> OK:MAPS:<event>=<clip or ->,...   (only the changed events)
+#   SND:MAP:<event>:<clip|->   set one event (- = silent, the event's own name = back to built-in), saved at once
+#   SND:RESETMAP               every event back to its built-in clip
+#   SND:DEL:<clip>             delete a custom clip (c_ names only); events that used it go back to built-in
+#   Custom clips (sfx/c_<name>.wav) are written by the app over the raw REPL; Install controller keeps them.
 # PINS in STATE are in the order S1 S2 S3 LED B1 B2 B3 BS BET MAXBET CASH RST MOTOR AUD VOLUP VOLDN KNOB (-1 = not used);
 # TRIMS are min,max,stop for reel 1, then 2, then 3. Protocol changes are live at once, but only
 # CFG:SAVE (or CFG:RESET) writes flash.
@@ -62,7 +70,7 @@ try:
 except Exception:
     _poll = None
 
-FW_VERSION = "2.1.5"
+FW_VERSION = "2.2.0"
 VERSION = 5              # older apps check this with "ping" -> "HELLO picoslot 5"
 
 # "continuous" = 360 degree MG90S (spins forever, no position control)
@@ -1035,7 +1043,7 @@ def change_volume(v, click=True):
     if SND[0]:
         SND[0].set_volume(v)
         if click:
-            SND[0].play("button_click", P_BIG)     # so the new level can be heard
+            SND[0].play(clip_for("button_click") or "button_click", P_BIG)     # so the new level can be heard
     if _mode_now[0] == "app":
         print("EVT:VOL:%d" % v)
 
@@ -1626,6 +1634,61 @@ ERROR_BEEP_GAP_MS = 3000        # error_beep at most this often (a noisy button 
 _last_err_beep = [None]
 
 
+# ---------------------------------------------------------------- sound editor: event -> clip (sounds.json)
+SOUNDS_FILE = "sounds.json"
+SFX_PATH = "sfx/"
+SOUND_MAP = {}      # event -> clip file name (no .wav), "" = silent. Events not in here play their built-in clip.
+
+
+def clip_ok(name):
+    return 0 < len(name) <= 28 and all(c in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in name)
+
+
+def clip_exists(name):
+    try:
+        os.stat(SFX_PATH + name + ".wav")
+        return True
+    except OSError:
+        return False
+
+
+def load_sound_map():
+    SOUND_MAP.clear()
+    try:
+        with open(SOUNDS_FILE) as f:
+            d = json.load(f)
+        m = d.get("map", {})
+    except (OSError, ValueError, AttributeError):
+        return
+    for ev, clip in m.items():
+        # A clip that is gone (deleted, half-copied) is dropped, so that event falls back to its built-in clip.
+        if ev in SFX_CLIPS and isinstance(clip, str) and (clip == "" or (clip_ok(clip) and clip_exists(clip))):
+            SOUND_MAP[ev] = clip
+        else:
+            print("SOUND: %s -> %r ignored, using the built-in clip" % (ev, clip))
+
+
+def save_sound_map():
+    try:
+        with open(SOUNDS_FILE + ".tmp", "w") as f:
+            json.dump({"v": 1, "map": SOUND_MAP}, f)
+        try:
+            os.remove(SOUNDS_FILE)
+        except OSError:
+            pass
+        os.rename(SOUNDS_FILE + ".tmp", SOUNDS_FILE)
+    except OSError as e:
+        print("SOUND: can't save %s (%s)" % (SOUNDS_FILE, e))
+
+
+def clip_for(event):
+    """The clip file an event plays: its sounds.json entry, else the built-in clip. "" = silent."""
+    clip = SOUND_MAP.get(event, event)
+    if clip and SND[0] and clip in SND[0].missing:
+        return event                 # a custom clip that failed to open: play the built-in one instead
+    return clip
+
+
 def sfx(name, prio=P_BUTTON, loop=False, queue=False):
     if not SND[0]:
         return
@@ -1634,7 +1697,14 @@ def sfx(name, prio=P_BUTTON, loop=False, queue=False):
         if _last_err_beep[0] is not None and time.ticks_diff(now, _last_err_beep[0]) < ERROR_BEEP_GAP_MS:
             return
         _last_err_beep[0] = now
-    SND[0].play(name, prio, loop, queue)
+    clip = clip_for(name)
+    if clip:
+        SND[0].play(clip, prio, loop, queue)
+
+
+def free_bytes():
+    st = os.statvfs("/")
+    return st[0] * st[4]
 
 
 def audio_status():
@@ -2018,7 +2088,7 @@ def _protocol(head, sub, parts):
             _dirty[0] = True
             if SND[0]:
                 SND[0].set_volume(v)
-                SND[0].play("button_click", P_BIG)     # so the new level can be heard
+                SND[0].play(clip_for("button_click") or "button_click", P_BIG)     # so the new level can be heard
             return "OK:VOL=%d" % v
         if sub == "STOP":
             if SND[0]:
@@ -2051,13 +2121,59 @@ def _protocol(head, sub, parts):
                 raise ProtoError("AUDIO_" + audio_status())
             if not CFG["sound_on"]:
                 raise ProtoError("SOUND_OFF")
-            if name not in SFX_CLIPS:
+            if not clip_ok(name) or not clip_exists(name):
                 raise ProtoError("UNKNOWN_CLIP")
             SND[0].missing.discard(name)
             SND[0].play(name, P_BIG + 1)
             if name in SND[0].missing:
                 raise ProtoError("CLIP_MISSING:" + name)
             return "OK:TEST=" + name
+        if sub == "CLIPS":
+            out = []
+            try:
+                for n in sorted(os.listdir(SFX_PATH[:-1])):
+                    if n.endswith(".wav"):
+                        out.append("%s=%d" % (n[:-4], os.stat(SFX_PATH + n)[6]))
+            except OSError:
+                pass                                       # no sfx/ folder yet
+            return "OK:CLIPS:FREE=%d:%s" % (free_bytes(), ",".join(out))
+        if sub == "MAPS":
+            return "OK:MAPS:" + ",".join("%s=%s" % (e, c or "-") for e, c in sorted(SOUND_MAP.items()))
+        if sub == "MAP":
+            ev = parts[2].strip().lower()
+            clip = parts[3].strip().lower()
+            if ev not in SFX_CLIPS:
+                raise ProtoError("UNKNOWN_EVENT")
+            if clip == ev:
+                SOUND_MAP.pop(ev, None)
+            elif clip == "-":
+                SOUND_MAP[ev] = ""
+            elif clip_ok(clip) and clip_exists(clip):
+                SOUND_MAP[ev] = clip
+                if SND[0]:
+                    SND[0].missing.discard(clip)
+            else:
+                raise ProtoError("UNKNOWN_CLIP")
+            save_sound_map()
+            return "OK:MAP=%s:%s" % (ev, SOUND_MAP.get(ev, ev) or "-")
+        if sub == "RESETMAP":
+            SOUND_MAP.clear()
+            save_sound_map()
+            return "OK:RESETMAP"
+        if sub == "DEL":
+            clip = parts[2].strip().lower()
+            if not clip.startswith("c_") or not clip_ok(clip):
+                raise ProtoError("BUILTIN_CLIP")          # the built-in clips stay, so every event has a fallback
+            if SND[0] and SND[0].name == clip:
+                SND[0].silence()
+            try:
+                os.remove(SFX_PATH + clip + ".wav")
+            except OSError:
+                raise ProtoError("UNKNOWN_CLIP")
+            for ev in [e for e, c in SOUND_MAP.items() if c == clip]:
+                del SOUND_MAP[ev]
+            save_sound_map()
+            return "OK:DEL=" + clip
         raise ProtoError("UNKNOWN_CMD")
     if head == "SYS" and sub == "BOOTSEL":
         print("OK:REBOOTING_BOOTSEL")
@@ -2197,6 +2313,7 @@ LIGHT_WORDS = ("coin", "credit", "win", "bigwin", "jackpot", "attract", "next", 
 def main():
     global _show, _game
     load_presets()
+    load_sound_map()
     _show = Show(time.ticks_ms())
     build_hw()
     strip.blank()

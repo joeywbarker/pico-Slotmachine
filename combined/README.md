@@ -44,6 +44,13 @@ fed by DMA at 8000 samples a second, so the reels, buttons and LEDs never wait o
 line-level signal for the amp. This cabinet has an XH-A232 stereo class-D board (TPA3110 type) on 12 V from an
 MT3608 boost converter. A plain PWM tone from GP14 through about 600 Ω has played through it on the real cabinet.
 
+**Sound editor (firmware 2.2.0):** each game moment (named after its built-in clip, e.g. `coin_drop`,
+`jackpot_siren`) plays the clip that `sounds.json` on the Pico maps it to, or its built-in clip when it has no entry
+(`""` = silent). Your own clips are `sfx/c_<name>.wav` in the same 8 kHz mono 16-bit format. The phone app's
+**Sounds** tab converts and trims them, copies them over, and sets the map with `SND:MAP:<event>:<clip|->`. A clip
+that is missing when the Pico starts is dropped from the map, so that moment falls back to its built-in sound.
+Install controller never deletes your clips or `sounds.json`.
+
 **As wired now:** GP14 through ~600 Ω (or a straight wire) to the amp's **L input**, Pico GND to the **middle (ground)**
 input pin. The amp is very loud, so the firmware volume starts at 2 of 10.
 
@@ -212,6 +219,9 @@ is mapped on a curve (`SLOWEST_US` at 1%, the reel's max trim at 100%). 50% is a
 The payout and the pachislo credits are novelty effects only: no real gambling or money.
 
 ## Status
+
+Firmware 2.2.0 adds the sound editor (`sounds.json`, `SND:CLIPS` / `SND:MAPS` / `SND:MAP` / `SND:RESETMAP` /
+`SND:DEL`). The map and clip logic was checked on a desktop with fake clips; not yet run on the cabinet.
 
 Firmware 2.1.4 adds cabinet volume buttons (GP12 / GP13) and an optional volume knob on an analog pin. They change the
 same volume as the app; the knob only takes over when it's turned. Not yet run on the cabinet.

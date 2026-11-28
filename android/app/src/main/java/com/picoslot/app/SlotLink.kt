@@ -98,9 +98,9 @@ class SlotLink private constructor(
     /**
      * Saves [files] (path on the Pico -> bytes, folders made as needed) and restarts the program.
      * A file whose size already matches is skipped, so re-installs only send main.py and sound.py.
-     * main.py and *.py files are always written. Data goes over as base64, 768 bytes per command.
+     * main.py and *.py files are always written ([force] writes every file). Data goes over as base64, 768 bytes per command.
      */
-    fun installFiles(files: List<Pair<String, ByteArray>>, progress: (Float) -> Unit) {
+    fun installFiles(files: List<Pair<String, ByteArray>>, force: Boolean = false, progress: (Float) -> Unit) {
         paused = true
         Thread.sleep(250)
         try {
@@ -114,7 +114,7 @@ class SlotLink private constructor(
                 check(err)
                 out.lines().forEach { ln -> ln.trim().split(" ").takeIf { it.size == 2 }?.let { sizes["$d/${it[0]}"] = it[1].toLongOrNull() ?: -1 } }
             }
-            val todo = files.filter { (path, bytes) -> path.endsWith(".py") || sizes[path] != bytes.size.toLong() }
+            val todo = files.filter { (path, bytes) -> force || path.endsWith(".py") || sizes[path] != bytes.size.toLong() }
             val total = todo.sumOf { it.second.size }.coerceAtLeast(1)
             var sent = 0
             for ((path, bytes) in todo) {
