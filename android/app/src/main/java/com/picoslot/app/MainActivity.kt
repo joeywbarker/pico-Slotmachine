@@ -1122,7 +1122,15 @@ class MainActivity : Activity() {
         assets.list("sfx").orEmpty().filter { it.endsWith(".wav") }.sorted().forEach { n ->
             files += "sfx/$n" to assets.open("sfx/$n").use { it.readBytes() }
         }
-        files += "main.py" to assets.open("main.py").use { it.readBytes() }
+        // main.py is too big for the Pico to compile in RAM, so the build ships it precompiled as slot.mpy and
+        // main.py on the Pico is a 4-line loader. A build without slot.mpy (local, no mpy-cross) sends the source.
+        val mpy = runCatching { assets.open("slot.mpy").use { it.readBytes() } }.getOrNull()
+        if (mpy != null) {
+            files += "slot.mpy" to mpy
+            files += "main.py" to PICO_LOADER.toByteArray()
+        } else {
+            files += "main.py" to assets.open("main.py").use { it.readBytes() }
+        }
         ui.removeCallbacks(poll)
         log("Installing controller + ${files.size - 2} sound clips (${files.sumOf { it.second.size } / 1024} KB). " +
             "Clips already on the Pico are skipped; the first install takes a minute or two.")
@@ -1544,12 +1552,17 @@ class MainActivity : Activity() {
         private const val TRIM_MIN = 400
         private const val TRIM_MAX = 2600
         /** FW_VERSION in the combined/main.py this app ships. */
-        private const val BUNDLED_FW = "2.2.0"
+        private const val BUNDLED_FW = "2.2.1"
         private val SOUND_CLIPS = listOf(
             "jackpot_siren", "bonus_fanfare", "small_win", "payout_chime", "payout_shower", "near_miss", "loss_tone",
             "reel_start", "reel_tick", "reel_tick2", "reel_stop_1", "reel_stop_2", "reel_stop_3", "reels_stopped",
             "coin_drop", "coin_clink2", "coin_rattle", "button_click", "error_beep", "attract_loop")
         private const val PICK_AUDIO = 41
+        /** main.py on the Pico: loads the precompiled slot program (slot.mpy). */
+        private const val PICO_LOADER = "# Starts the slot program. It is precompiled as slot.mpy, because the ~90 KB source is too big\n" +
+            "# for MicroPython to compile in the Pico's RAM. Install it with the Pico Slot app (Install controller).\n" +
+            "import gc\ngc.collect()\ntry:\n    import slot\nexcept ValueError as e:\n" +
+            "    print(\"SLOT: slot.mpy doesn't fit this MicroPython (%s). Install MicroPython 1.23 or newer.\" % e)\n"
         private const val SPARE_BYTES = 100 * 1024L     // flash left free on the Pico after an upload
         private const val FLASHER_PACKAGE = "com.picoflasher.app"
         private const val FLASHER_ACTION = "com.picoflasher.action.FLASH"

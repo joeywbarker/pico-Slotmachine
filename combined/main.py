@@ -39,7 +39,9 @@
 # The older lowercase words (spin, stop1, speed 60, show rainbow, preset ..., bet, mode auto ...) still
 # work for Thonny and older app versions; see combined/README.md.
 #
-# Save this file to the Pico as "main.py" so it runs on power-up.
+# This file is too big (~90 KB) for MicroPython to compile on the Pico itself (MemoryError). The app's build
+# precompiles it with mpy-cross to slot.mpy, and Install controller writes slot.mpy plus a small main.py that
+# does "import slot". By hand: mpy-cross -s slot.py -o slot.mpy main.py, copy slot.mpy, main.py = "import slot".
 
 from machine import Pin, PWM
 import random
@@ -70,7 +72,7 @@ try:
 except Exception:
     _poll = None
 
-FW_VERSION = "2.2.0"
+FW_VERSION = "2.2.1"
 VERSION = 5              # older apps check this with "ping" -> "HELLO picoslot 5"
 
 # "continuous" = 360 degree MG90S (spins forever, no position control)

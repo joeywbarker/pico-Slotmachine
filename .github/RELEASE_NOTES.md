@@ -2,7 +2,14 @@
 
 Service, calibration and diagnostics console for the one-Pico slot machine (3 servo reels + LED light show) over USB-C.
 
-## What's new: the sound editor (slot firmware 2.2.0)
+## What's new (slot firmware 2.2.1): the program starts again
+
+- 2.2.0 didn't start after Install controller: the Pico showed `MemoryError: memory allocation failed` and stopped at
+  the `>>>` prompt. The program had grown to about 90 KB, too big for MicroPython to compile in the Pico's RAM.
+- The app now installs it **precompiled** (`slot.mpy`, made for MicroPython 1.29) plus a tiny `main.py` that loads it,
+  so the Pico skips the compile step. Tap **Install controller** once.
+
+## The sound editor (slot firmware 2.2.0)
 
 - New **Sounds** tab. It lists every game moment that makes a sound (coin in, reels start, each reel stop, wins,
   bonus, jackpot, loss, payout, the attract jingle and more). Tap a moment to pick its sound: the original, any other
