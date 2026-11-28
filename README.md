@@ -1,6 +1,8 @@
 # Slot machine (Raspberry Pi Pico)
 
-Two Pico boards that work together in one slot machine:
+**Recommended: [`combined/`](combined/)** runs everything on **one Pico** (reels + lights in one `main.py`, with phone control over USB).
+
+The two original projects are still here as standalone versions:
 
 | Folder | What it does | Board | Language |
 |---|---|---|---|
@@ -18,7 +20,7 @@ Nothing has been tested on real hardware yet.
 
 1. **Install MicroPython** on each Pico (Pico Flasher → Code → Get MicroPython, then flash the `.uf2`),
    or flash a prebuilt one-file firmware from `reels/` (`slot-reels-360-servos.uf2` or `slot-reels-180-servos.uf2`).
-2. In Pico Flasher's editor, tap **GitHub**, set this repo, and open `reels/main.py` or `lights/pico/main.py`.
+2. In Pico Flasher's editor, tap **GitHub**, set this repo, and open `combined/main.py` (or `reels/main.py` / `lights/pico/main.py` for two boards).
 3. Tap **Run** to try it, or **Save to board** to make it start at power-up.
    For the reels, type `start`, `stop1`-`stop3` or `payout` into **Send**. For the lights, type event words (`coin`, `spin`, `win`, `jackpot`, `door`, `door_end`…) into **Send** to test patterns.
 
@@ -26,8 +28,6 @@ Nothing has been tested on real hardware yet.
 
 ## Pins
 
-The two boards use separate Picos (both use GP0), so there are no pin conflicts:
-
-- Reels: servos GP0-GP2, START GP6, STOP GP7-GP9, PAYOUT button GP10, payout motor GP11, lights signal GP12.
-- Link: reels GP12 to lights GP6 (jackpot input), and join the two boards' grounds.
+- One-Pico build: servos GP0-GP2, START GP6, STOP GP7-GP9, PAYOUT button GP10, payout motor GP11, LED data GP15.
+- Two-Pico build: reels as above plus lights signal GP12; lights LED data GP0. Link reels GP12 to lights GP6 and join grounds.
 - Lights: LED data GP0, Uno serial in GP1, machine inputs GP2-GP8.
