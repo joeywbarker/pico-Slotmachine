@@ -23,7 +23,12 @@
 # two neighbouring samples (linear interpolation), which takes most of the "staircase" hiss out of
 # 8 kHz playback. update() (called from the main loop) refills whichever half of the ring the DMA is
 # not reading, 1024 levels (64 ms) at a time, converted by a viper function.
-# If the loop is ever late the DMA just replays the old half (a stutter), never random memory.
+# Stall-proof (2.2.3): two play channels (one per half) chain through two "cleaner" channels:
+#   play half 0 -> wipe half 0 to rest level -> play half 1 -> wipe half 1 -> play half 0 ...
+# A wipe is an unpaced memory copy (~8 us), so there is no gap. If the main loop is ever late (flash
+# access, GC, USB), the DMA plays rest level (silence) instead of replaying the last 128 ms of sound.
+# Before 2.2.3 one channel looped the whole ring, so a stalled loop turned one reel tick into
+# "tick tick tick" every 128 ms (the echo heard on the cabinet).
 
 import time
 import sys
@@ -39,11 +44,12 @@ IDLE_HOLD_S = 8              # keep the carrier at mid this long after the last 
 OVERSAMPLE = 2               # output levels per clip sample (interpolated)
 HALF = 1024                  # output levels per half of the ring buffer (64 ms at 16 kHz)
 RING_BYTES = HALF * 4        # two halves of 16-bit levels = 4096 bytes
-RING_BITS = 12               # 2 ** 12 = 4096: the DMA read address wraps inside the ring
+HALF_BITS = 11               # 2 ** 11 = 2048 bytes: each DMA address wraps inside its own half
 _RP2350 = "RP2350" in sys.implementation._machine
 PWM_BASE = 0x400A8000 if _RP2350 else 0x40050000
 DMA_TIMER0 = 0x50000000 + (0x440 if _RP2350 else 0x420)
 TREQ_TIMER0 = 0x3B
+TREQ_FORCE = 0x3F            # unpaced (memory to memory)
 # Volume 0-10 -> scale (256 = full scale). Roughly even steps to the ear.
 VOL_SCALE = (0, 4, 8, 14, 22, 34, 50, 72, 105, 160, 256)
 DEFAULT_VOLUME = 2
@@ -171,10 +177,11 @@ class Sound:
         self.idle = 0                                # silent levels since the last sound
         self.prev = 0                                # last level written, for interpolation
         _fill(self.ring, 0, HALF * 2, 0)
-        self.dma = rp2.DMA()
+        self.rest = bytearray(4)                     # level the cleaners wipe a played half to
+        self.rest_addr = uctypes.addressof(self.rest)
+        self.play_ch = (rp2.DMA(), rp2.DMA())        # play half 0 / half 1 into the PWM compare register
+        self.wipe_ch = (rp2.DMA(), rp2.DMA())        # wipe half 0 / half 1 once it has been played
         self._set_rate(rate)
-        self.ctrl = self.dma.pack_ctrl(size=1, inc_read=True, inc_write=False, ring_size=RING_BITS,
-                                       ring_sel=False, treq_sel=TREQ_TIMER0)
         self._start()
         self.fill_half = 0          # the half the next refill goes into
 
@@ -186,11 +193,37 @@ class Sound:
         mem32[DMA_TIMER0] = (1 << 16) | min(0xFFFF, y)   # output rate = sys_clk * 1 / y
         self.rate = rate
 
+    def _set_rest(self, level):
+        self.rest[0] = level & 0xFF
+        self.rest[1] = (level >> 8) & 0xFF
+
     def _start(self):
-        self.dma.config(read=self.base, write=self.cc, count=0x7FFFFFFF, ctrl=self.ctrl, trigger=True)
+        """play0 -> wipe0 -> play1 -> wipe1 -> play0 ... (each channel's ring keeps it inside its half)."""
+        for ch in self.play_ch + self.wipe_ch:
+            ch.active(0)
+        p, w = self.play_ch, self.wipe_ch
+        pcs = []
+        for h in (0, 1):
+            half = self.base + h * HALF * 2
+            pc = p[h].pack_ctrl(size=1, inc_read=True, inc_write=False, ring_size=HALF_BITS,
+                                ring_sel=False, treq_sel=TREQ_TIMER0, chain_to=w[h].channel)
+            wc = w[h].pack_ctrl(size=1, inc_read=False, inc_write=True, ring_size=HALF_BITS,
+                                ring_sel=True, treq_sel=TREQ_FORCE, chain_to=p[h ^ 1].channel)
+            w[h].config(read=self.rest_addr, write=half, count=HALF, ctrl=wc, trigger=False)
+            p[h].config(read=half, write=self.cc, count=HALF, ctrl=pc, trigger=False)
+            pcs.append(pc)
+        p[0].config(read=self.base, write=self.cc, count=HALF, ctrl=pcs[0], trigger=True)
 
     def _playing_half(self):
-        return ((self.dma.read - self.base) & (RING_BYTES - 1)) // (HALF * 2)
+        """0 or 1, or None in the few microseconds a wipe runs between the two halves."""
+        if self.play_ch[0].active():
+            return 0
+        if self.play_ch[1].active():
+            return 1
+        return None
+
+    def _running(self):
+        return any(ch.active() for ch in self.play_ch + self.wipe_ch)
 
     # ------------------------------------------------------------ public
     def play(self, name, prio=1, loop=False, queue=False):
@@ -207,7 +240,10 @@ class Sound:
         if not self._open(name, prio, loop):
             return
         # Start right away: overwrite the half the DMA reaches next.
-        h = self._playing_half() ^ 1
+        p = self._playing_half()
+        while p is None and self._running():         # a wipe is running: wait it out (~8 us)
+            p = self._playing_half()
+        h = (p or 0) ^ 1
         self._refill(h)
         self.fill_half = h ^ 1
 
@@ -231,16 +267,17 @@ class Sound:
     def diag(self):
         """Raw register snapshot for SND:DIAG: PWM slice and DMA channel state."""
         sl = self.slice
-        ch = self.dma
-        before = ch.read
+        p0, p1 = self.play_ch
+        before = p0.read + p1.read
         time.sleep_ms(20)                            # ~320 levels at 16 kHz: READ should move
-        after = ch.read
-        return ("PWM_CSR=%d,DIV=0x%x,TOP=%d,CC=0x%x,CTR=%d,DMA_CH=%d,ACTIVE=%d,READ_MOVED=%d,"
-                "COUNT=%d,TIMER0=0x%x,RAMP=%d,PLAYING=%s" % (
+        after = p0.read + p1.read
+        return ("PWM_CSR=%d,DIV=0x%x,TOP=%d,CC=0x%x,CTR=%d,DMA_CH=%d/%d/%d/%d,ACTIVE=%d,READ_MOVED=%d,"
+                "HALF=%s,TIMER0=0x%x,RAMP=%d,REST=%d,PLAYING=%s" % (
                     mem32[sl] & 0xFF, mem32[sl + 4] & 0xFFF, mem32[sl + 0x10] & 0xFFFF,
-                    mem32[sl + 0x0C] & 0xFFFFFFFF, mem32[sl + 8] & 0xFFFF, ch.channel,
-                    1 if ch.active() else 0, (after - before) & (RING_BYTES - 1), ch.count,
-                    mem32[DMA_TIMER0] & 0xFFFFFFFF, self.ramp, self.name or "-"))
+                    mem32[sl + 0x0C] & 0xFFFFFFFF, mem32[sl + 8] & 0xFFFF, p0.channel, p1.channel,
+                    self.wipe_ch[0].channel, self.wipe_ch[1].channel, 1 if self._running() else 0,
+                    1 if after != before else 0, self._playing_half(), mem32[DMA_TIMER0] & 0xFFFFFFFF,
+                    self.ramp, self.rest[0] | (self.rest[1] << 8), self.name or "-"))
 
     def carrier_khz(self):
         return machine_freq() // (1 << self.bits) // 1000
@@ -255,19 +292,23 @@ class Sound:
 
     def update(self):
         """Call often (at least every 60 ms): refills the half of the ring the DMA has left."""
-        if not self.dma.active():                    # ~3 days of samples later: start over
-            self._start()
-        if self._playing_half() != self.fill_half:
+        p = self._playing_half()
+        if p is None:
+            if not self._running():                  # chain broken (should not happen): start over
+                self._start()
+            return
+        if p != self.fill_half:
             self._refill(self.fill_half)
             self.fill_half ^= 1
 
     def close(self):
         self._close()
-        try:
-            self.dma.active(0)
-            self.dma.close()
-        except Exception:
-            pass
+        for ch in self.play_ch + self.wipe_ch:
+            try:
+                ch.active(0)
+                ch.close()
+            except Exception:
+                pass
         self.pwm.deinit()
         Pin(self.pin, Pin.IN)
 
@@ -339,6 +380,8 @@ class Sound:
                 n = HALF - done
                 _fill(dst, done, n, 0)
             done += n
+        # A half the loop doesn't refill in time is wiped to this: mid while a sound is up, else the ramp level.
+        self._set_rest((self.mid * self.ramp) >> 10)
 
 
 def machine_freq():
