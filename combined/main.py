@@ -84,7 +84,7 @@ try:
 except Exception:
     _poll = None
 
-FW_VERSION = "2.2.2"
+FW_VERSION = "2.2.3"
 VERSION = 5              # older apps check this with "ping" -> "HELLO picoslot 5"
 
 # "continuous" = 360 degree MG90S (spins forever, no position control)
