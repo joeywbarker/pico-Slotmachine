@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Synthesizes the 20 built-in cabinet sounds into combined/sfx/ (mono 16-bit WAV).
+"""Synthesizes the built-in cabinet sounds into combined/sfx/ (mono 16-bit WAV).
 
-    python3 tools/make_sfx.py [rate]      # default 16000 Hz; 22050 also plays on firmware 2.2.4+
+    python3 tools/make_sfx.py [rate]      # default 22050 Hz (firmware 2.3.0 outputs 22.05 kHz)
+
+The firmware can play any clip at any pitch, so the reel stops are one thud tuned up a step per reel,
+and the coin tally is one short coin played rising (see sfx_tally in main.py).
 
 Same names, lengths and roles as the original 8 kHz set (those had no source in the repo). Everything is
 band-limited to 0.45 x rate, starts and ends at zero (no clicks), and is levelled to one loudness so no clip
@@ -13,7 +16,7 @@ import wave
 
 import numpy as np
 
-RATE = int(sys.argv[1]) if len(sys.argv) > 1 else 16000
+RATE = int(sys.argv[1]) if len(sys.argv) > 1 else 22050
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "combined", "sfx")
 rng = np.random.default_rng(7)          # fixed seed: the same files every run
 
@@ -115,9 +118,10 @@ def make():
     s["reel_tick"] = at(0.10, (0.0, thunk(1800, 0.08, 0.012) * 0.8))
     s["reel_tick2"] = at(0.12, (0.0, thunk(1200, 0.10, 0.015) * 0.8))
     s["button_click"] = at(0.12, (0.0, thunk(2400, 0.05, 0.006)), (0.045, thunk(1300, 0.06, 0.01) * 0.7))
-    s["reel_stop_1"] = at(0.40, (0.0, thunk(440, 0.38, 0.09)))
-    s["reel_stop_2"] = at(0.30, (0.0, thunk(520, 0.28, 0.07)))
-    s["reel_stop_3"] = at(0.25, (0.0, thunk(600, 0.24, 0.06)))
+    # the same thud, a whole tone higher for each reel (1 -> 2 -> 3)
+    s["reel_stop_1"] = at(0.36, (0.0, thunk(440, 0.34, 0.08)))
+    s["reel_stop_2"] = at(0.36, (0.0, thunk(440 * 2 ** (2 / 12), 0.34, 0.08)))
+    s["reel_stop_3"] = at(0.36, (0.0, thunk(440 * 2 ** (4 / 12), 0.34, 0.08)))
     s["reels_stopped"] = at(0.60, (0.0, thunk(520, 0.3, 0.08)), (0.12, bell(784, 0.45, 0.25) * 0.6))
     # reel start: motor spin-up (rising saw) with ratchet ticks speeding up
     x = t(1.2); f = 120 + 500 * (x / 1.2) ** 0.7
@@ -125,7 +129,10 @@ def make():
     ticks = [(sum(0.12 * 0.86 ** j for j in range(k)), thunk(1600, 0.05, 0.008) * 0.6) for k in range(14)]
     s["reel_start"] = at(1.2, (0.0, motor), *[p for p in ticks if p[0] < 1.15])
     # coins
-    s["coin_clink2"] = at(0.30, (0.0, bell(2050, 0.28, 0.12)), (0.06, bell(2560, 0.22, 0.09) * 0.6))
+    s["coin_clink2"] = at(0.20, (0.0, bell(2050, 0.19, 0.07)), (0.04, bell(2560, 0.15, 0.05) * 0.6))
+    # coin tally: played over and over at rising pitch, so short and bright; ends on the ding
+    s["tally_coin"] = at(0.085, (0.0, bell(1760, 0.08, 0.025)))
+    s["tally_ding"] = at(0.70, (0.0, bell(1760, 0.68, 0.3)), (0.0, bell(2637, 0.6, 0.25) * 0.5))
     s["coin_drop"] = at(0.35, (0.0, thunk(700, 0.12, 0.03) * 0.7), (0.05, bell(3100, 0.28, 0.08) * 0.5),
                         (0.15, bell(2700, 0.18, 0.05) * 0.35))
     rattle = [(rng.uniform(0, 1.6), bell(rng.uniform(1900, 3300), 0.2, rng.uniform(0.03, 0.07)) * rng.uniform(.3, .8))

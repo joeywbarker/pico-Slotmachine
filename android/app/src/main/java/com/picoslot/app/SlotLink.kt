@@ -114,7 +114,23 @@ class SlotLink private constructor(
                 check(err)
                 out.lines().forEach { ln -> ln.trim().split(" ").takeIf { it.size == 2 }?.let { sizes["$d/${it[0]}"] = it[1].toLongOrNull() ?: -1 } }
             }
+            run {   // top-level files (main.py, slot.mpy, sound.py ...) too, for the free-space check
+                val (out, err) = execOut("for n in os.listdir():\n try:\n  print(n, os.stat(n)[6])\n except OSError:\n  pass")
+                check(err)
+                out.lines().forEach { ln -> ln.trim().split(" ").takeIf { it.size == 2 }?.let { sizes.putIfAbsent(it[0], it[1].toLongOrNull() ?: -1) } }
+            }
             val todo = files.filter { (path, bytes) -> force || path.endsWith(".py") || path.endsWith(".mpy") || sizes[path] != bytes.size.toLong() }
+            // Refuse before writing anything if the new files can't fit (flash full = half-installed sounds).
+            val (freeOut, freeErr) = execOut("s=os.statvfs('/')\nprint(s[0]*s[4])")
+            check(freeErr)
+            val free = freeOut.trim().toLongOrNull()
+            if (free != null) {
+                val need = todo.sumOf { (path, bytes) -> bytes.size.toLong() - (sizes[path] ?: 0L).coerceAtLeast(0L) }
+                val spare = 16L * 1024   // littlefs needs a few blocks of room to work
+                if (need > free - spare)
+                    throw IOException("Not enough flash on the Pico: the update needs ${need / 1024} KB more, " +
+                        "${free / 1024} KB is free. Delete some of your own sounds (Sounds tab) and try again.")
+            }
             val total = todo.sumOf { it.second.size }.coerceAtLeast(1)
             var sent = 0
             for ((path, bytes) in todo) {
