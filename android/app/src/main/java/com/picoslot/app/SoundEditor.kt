@@ -35,9 +35,9 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-/** The cabinet's sound format: 8 kHz, mono, 16-bit PCM WAV. */
+/** The cabinet's sound format: 16 kHz, mono, 16-bit PCM WAV (firmware 2.2.4+; older 8 kHz clips still play). */
 object Wav {
-    const val RATE = 8000
+    const val RATE = 16000
     const val MAX_SECONDS = 6.0
     const val MAX_SAMPLES = (RATE * MAX_SECONDS).toInt()
 
@@ -55,17 +55,32 @@ object Wav {
         return out
     }
 
-    /** 16-bit mono PCM samples of a WAV (as the Pico plays them), or null if it isn't one. */
+    /** 16-bit mono PCM samples of a WAV at [RATE] (older 8 kHz clips are upsampled), or null if it isn't one. */
     fun decode(b: ByteArray): ShortArray? {
+        val raw = decodeRaw(b) ?: return null
+        val (rate, s) = raw
+        if (rate == RATE || rate <= 0 || s.isEmpty()) return s
+        val n = (s.size.toLong() * RATE / rate).toInt()
+        return ShortArray(n) { i ->
+            val x = i.toDouble() * rate / RATE; val j = x.toInt(); val f = x - j
+            val a = s[min(j, s.size - 1)].toInt(); val c = s[min(j + 1, s.size - 1)].toInt()
+            (a + (c - a) * f).roundToInt().toShort()
+        }
+    }
+
+    /** (sample rate, samples) of a 16-bit mono PCM WAV. */
+    private fun decodeRaw(b: ByteArray): Pair<Int, ShortArray>? {
         fun u32(at: Int) = (b[at].toInt() and 255) or ((b[at + 1].toInt() and 255) shl 8) or
             ((b[at + 2].toInt() and 255) shl 16) or ((b[at + 3].toInt() and 255) shl 24)
         if (b.size < 12 || String(b, 0, 4) != "RIFF" || String(b, 8, 4) != "WAVE") return null
         var p = 12
+        var rate = RATE
         while (p + 8 <= b.size) {
             val id = String(b, p, 4); val size = u32(p + 4)
+            if (id == "fmt " && p + 16 <= b.size) rate = u32(p + 12)
             if (id == "data") {
                 val n = min(size, b.size - p - 8) / 2
-                return ShortArray(n) { ((b[p + 8 + it * 2].toInt() and 255) or (b[p + 9 + it * 2].toInt() shl 8)).toShort() }
+                return rate to ShortArray(n) { ((b[p + 8 + it * 2].toInt() and 255) or (b[p + 9 + it * 2].toInt() shl 8)).toShort() }
             }
             p += 8 + size + (size and 1)
         }
@@ -75,7 +90,7 @@ object Wav {
     fun seconds(samples: Int) = samples / RATE.toDouble()
 }
 
-/** Any audio file Android can open (MP3, M4A/AAC, OGG, FLAC, WAV ...) -> 8 kHz mono 16-bit samples. */
+/** Any audio file Android can open (MP3, M4A/AAC, OGG, FLAC, WAV ...) -> 16 kHz mono 16-bit samples. */
 object AudioImport {
     const val MAX_SOURCE_SECONDS = 300          // only the first 5 minutes are loaded, to keep memory small
 
@@ -152,7 +167,7 @@ object AudioImport {
         fun toArray(limit: Int) = a.copyOf(min(size, limit))
     }
 
-    /** Streaming low-pass (windowed sinc, cut at 3.6 kHz) + linear interpolation down to 8 kHz. */
+    /** Streaming low-pass (windowed sinc, cut at 0.45 x the cabinet rate) + linear interpolation to [Wav.RATE]. */
     class Resampler(private val rate: Int, private val out: ShortOut) {
         private val half = 32
         private val h: FloatArray
@@ -163,7 +178,7 @@ object AudioImport {
         private val step = rate / Wav.RATE.toDouble()
 
         init {
-            val fc = min(3600.0, rate * 0.45) / rate
+            val fc = min(Wav.RATE * 0.45, rate * 0.45) / rate
             h = FloatArray(2 * half + 1) { k ->
                 val x = (k - half).toDouble()
                 val sinc = if (x == 0.0) 2 * fc else sin(2 * PI * fc * x) / (PI * x)
@@ -185,7 +200,7 @@ object AudioImport {
         fun feed(x: FloatArray, count: Int) {
             if (n + count > buf.size) buf = buf.copyOf(max(buf.size * 2, n + count))
             x.copyInto(buf, n, 0, count); n += count
-            if (rate == Wav.RATE) {                    // already 8 kHz: just copy
+            if (rate == Wav.RATE) {                    // already at the cabinet rate: just copy
                 for (i in 0 until n) out.add(buf[i])
                 base += n; n = 0; return
             }
@@ -202,7 +217,7 @@ object AudioImport {
     }
 }
 
-/** Plays 8 kHz clips through the phone speaker (preview only: in the game, sound comes from the cabinet). */
+/** Plays cabinet-rate clips through the phone speaker (preview only: in the game, sound comes from the cabinet). */
 class PhonePlayer {
     private var track: AudioTrack? = null
     private var length = 0
@@ -407,7 +422,7 @@ class WaveformView(context: Context) : View(context) {
 
 /**
  * Trim screen: pick the part of a sound to keep (up to 6 s), hear it on the phone, name it and save.
- * [onSave] gets the clip name (c_...) and the 8 kHz samples to keep.
+ * [onSave] gets the clip name (c_...) and the samples (at Wav.RATE) to keep.
  */
 class TrimDialog(private val a: Activity, private val source: ShortArray, private val suggested: String,
                  private val title: String, private val onSave: (String, ShortArray) -> Unit) {

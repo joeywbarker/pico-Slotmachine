@@ -2,7 +2,23 @@
 
 Service, calibration and diagnostics console for the one-Pico slot machine (3 servo reels + LED light show) over USB-C.
 
-## What's new (slot firmware 2.2.3): sounds can't echo any more
+## What's new (slot firmware 2.2.4): brighter 16 kHz sounds
+
+- All 20 built-in cabinet sounds are remade at **16 kHz** (they were 8 kHz, which cuts everything above 4 kHz and
+  sounds dull and hissy). They now carry sound up to about 7 kHz and are levelled to the same loudness.
+- Sounds you add from your phone are converted at 16 kHz too. Your older 8 kHz sounds still play.
+- Uses 664 KB of the Pico's flash instead of 342 KB.
+- If you fitted three 22 nF caps from L to G, keep only one: three cut everything above ~4 kHz.
+- Tap **Install controller** once (it copies the new sounds; takes a couple of minutes).
+
+## The Firmware card tells the truth
+
+- App v1.0.40 already carried slot firmware 2.2.3, but the Diagnostics card still said "this app carries v2.2.2"
+  (a stale label). The app now reads the version from the firmware it ships and shows its own app version too.
+- If the Pico runs an older firmware than the app carries, the card turns orange and says to tap
+  **Install controller**. After the install the header shows **FW v2.2.3**.
+
+## Slot firmware 2.2.3: sounds can't echo any more
 
 - Your video showed one reel tick repeating 8 times, exactly 128 ms apart: the length of the Pico's sound buffer.
   The sound player looped that buffer, so whenever the game loop was late refilling it (for any reason, with the
