@@ -1190,7 +1190,7 @@ class MainActivity : Activity() {
             c.addView(styledButton("＋ Add a sound from this phone", R.drawable.bg_button_primary, 14f) { addSound() },
                 LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) })
             c.addView(label("MP3, M4A, OGG, WAV and most other audio files work. You trim it to the part you want " +
-                "(up to ${Wav.MAX_SECONDS.toInt()} s) and the app converts it to the cabinet's format (8 kHz mono WAV)."), lp(top = 8))
+                "(up to ${Wav.MAX_SECONDS.toInt()} s) and the app converts it to the cabinet's format (16 kHz mono WAV)."), lp(top = 8))
         }
         card(box, "Game moments", null).also { c ->
             soundEvents = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }

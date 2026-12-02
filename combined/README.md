@@ -38,15 +38,15 @@ Inject power at both ends of a long strip.
 
 ## Cabinet sound
 
-The sound effects come out of the **cabinet speaker**, not the phone. `sound.py` plays the clips in `sfx/` (8 kHz mono
-16-bit WAV, 20 clips, 342 KB on the Pico's flash) as PWM audio on one pin: a 122 kHz PWM carrier with 1024 levels,
-fed by DMA at 8000 samples a second, so the reels, buttons and LEDs never wait on it. A filter turns it into a normal
+The sound effects come out of the **cabinet speaker**, not the phone. `sound.py` plays the clips in `sfx/` (16 kHz mono
+16-bit WAV since firmware 2.2.4, 20 clips, 664 KB on the Pico's flash; made by `tools/make_sfx.py`) as PWM audio on one
+pin: a 122 kHz PWM carrier with 1024 levels, fed by DMA at 16000 samples a second, so the reels, buttons and LEDs never wait on it. A filter turns it into a normal
 line-level signal for the amp. This cabinet has an XH-A232 stereo class-D board (TPA3110 type) on 12 V from an
 MT3608 boost converter. A plain PWM tone from GP14 through about 600 Ω has played through it on the real cabinet.
 
 **Sound editor (firmware 2.2.0):** each game moment (named after its built-in clip, e.g. `coin_drop`,
 `jackpot_siren`) plays the clip that `sounds.json` on the Pico maps it to, or its built-in clip when it has no entry
-(`""` = silent). Your own clips are `sfx/c_<name>.wav` in the same 8 kHz mono 16-bit format. The phone app's
+(`""` = silent). Your own clips are `sfx/c_<name>.wav` in the same 16 kHz mono 16-bit format (older 8 kHz ones still play). The phone app's
 **Sounds** tab converts and trims them, copies them over, and sets the map with `SND:MAP:<event>:<clip|->`. A clip
 that is missing when the Pico starts is dropped from the map, so that moment falls back to its built-in sound.
 Install controller never deletes your clips or `sounds.json`.
@@ -64,9 +64,9 @@ Pico GND ───────────► amp input ground (middle pin)
   carrier (10-bit) sounded clearest on the cabinet, so it's the default. Without the filter a class-D amp like the
   XH-A232 (~300 kHz clock) can beat against it and whistle; 488 kHz (`SND:PWM:8`) avoids that. The pin sits at
   **0 V with no carrier at all** when nothing has played for 8 s, and eases up and down over 64 ms, so there's no thump.
-- **Smoothing (2.1.3):** clips are 8 kHz, but the Pico outputs 16 kHz, with every other level the average of two
-  samples. That takes most of the "staircase" hiss out. For even less fuzz use three 22 nF caps from L to G (~4 kHz
-  low-pass), and a 470 µF cap across the amp's 12 V input if the boost module adds crackle.
+- **Smoothing (2.1.3):** 8 kHz clips are output at 16 kHz, with every other level the average of two samples.
+  16 kHz (and 22 kHz) clips play 1:1 (2.2.4). With 16 kHz clips use **one** 22 nF cap from L to G (~12 kHz low-pass
+  with the ~600 ohm resistor); three in parallel (~4 kHz) would cut off the extra treble again. Use and a 470 µF cap across the amp's 12 V input if the boost module adds crackle.
 - The pin still swings the full 3.3 V, so the **volume starts at 2 of 10** (a saved 2.1.0 volume is capped to 2
   once). Turn it up a step at a time on the app's Cabinet sound card.
 - **Never tie L− or R− to ground** (or to each other): a class-D (BTL) output has no ground side, and shorting it

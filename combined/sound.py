@@ -1,6 +1,6 @@
 # sound.py  -  cabinet sound effects for the one-Pico slot machine (MicroPython, RP2040 / RP2350)
 #
-# Plays the 8 kHz mono 16-bit WAV clips in sfx/ on the Pico's flash out of ONE GPIO as PWM audio
+# Plays the 8-22 kHz mono 16-bit WAV clips in sfx/ on the Pico's flash out of ONE GPIO as PWM audio
 # (default GP14) into the cabinet amp's L input, Pico GND to the amp's input ground.
 # Direct wire: keep the volume low (default 2 of 10) because the pin swings the full 3.3 V. Better,
 # when parts are at hand:
@@ -41,7 +41,7 @@ SFX_DIR = "sfx/"
 DEFAULT_BITS = 10            # PWM resolution: 10 -> 122 kHz (clearest on the cabinet), 9 -> 244, 8 -> 488 kHz at 125 MHz
 RAMP = 1024                  # output levels (64 ms) to bring the line between 0 V and mid level
 IDLE_HOLD_S = 8              # keep the carrier at mid this long after the last sound, then switch it off
-OVERSAMPLE = 2               # output levels per clip sample (interpolated)
+OVERSAMPLE = 2               # output levels per sample for 8-11 kHz clips (interpolated); 16 kHz+ clips play 1:1
 HALF = 1024                  # output levels per half of the ring buffer (64 ms at 16 kHz)
 RING_BYTES = HALF * 4        # two halves of 16-bit levels = 4096 bytes
 HALF_BITS = 11               # 2 ** 11 = 2048 bytes: each DMA address wraps inside its own half
@@ -85,6 +85,32 @@ def _convert(src, dst, n: int, vol: int, mid: int, shift: int, prev: int) -> int
         j += 2
         i += 1
     return p
+
+
+@micropython.viper
+def _convert1(src, dst, n: int, vol: int, mid: int, shift: int, prev: int) -> int:
+    """Like _convert but one level per sample, for clips at 16 kHz and up (no interpolation needed)."""
+    s = ptr16(src)
+    d = ptr16(dst)
+    top = mid + mid - 2
+    v = prev
+    i = 0
+    while i < n:
+        v = int(s[i])
+        if v & 0x8000:
+            v -= 0x10000
+        v = v * vol
+        if v < 0:
+            v = mid - ((0 - v) >> shift)
+        else:
+            v = mid + (v >> shift)
+        if v < 1:
+            v = 1
+        elif v > top:
+            v = top
+        d[i] = v
+        i += 1
+    return v
 
 
 @micropython.viper
@@ -158,7 +184,8 @@ class Sound:
         self.loop = False
         self.next = []              # up to 3 (name, prio, loop) to play after the current clip
         self.missing = set()
-        self.scratch = bytearray(HALF // OVERSAMPLE * 2)
+        self.scratch = bytearray(HALF * 2)            # up to HALF samples (16 kHz+ clips: 1 level each)
+        self.os = OVERSAMPLE
         raw = bytearray(RING_BYTES * 2)               # carve a 4 KB-aligned ring out of 8 KB
         off = (-uctypes.addressof(raw)) & (RING_BYTES - 1)
         self._raw = raw
@@ -188,7 +215,8 @@ class Sound:
     def _set_rate(self, rate):
         if rate == self.rate:
             return
-        out = rate * OVERSAMPLE
+        self.os = OVERSAMPLE if rate <= 11025 else 1    # 8 kHz -> 16 kHz out; 16 kHz -> 16 kHz; 22 kHz -> 22 kHz
+        out = rate * self.os
         y = (machine_freq() + out // 2) // out
         mem32[DMA_TIMER0] = (1 << 16) | min(0xFFFF, y)   # output rate = sys_clk * 1 / y
         self.rate = rate
@@ -341,15 +369,16 @@ class Sound:
             self.prev = (self.mid * self.ramp) >> 10
         while done < HALF and self.f:
             self.idle = 0
-            room = (HALF - done) // OVERSAMPLE
+            room = (HALF - done) // self.os
             if room == 0:
                 break
             want = min(room, self.left)
             got = self.f.readinto(memoryview(self.scratch)[:want * 2]) // 2 if want else 0
             if got:
-                self.prev = _convert(self.scratch, dst[done * 2:], got, VOL_SCALE[self.volume],
-                                     self.mid, self.shift, self.prev)
-                done += got * OVERSAMPLE
+                conv = _convert if self.os == 2 else _convert1
+                self.prev = conv(self.scratch, dst[done * 2:], got, VOL_SCALE[self.volume],
+                                 self.mid, self.shift, self.prev)
+                done += got * self.os
                 self.left -= got
             if self.left <= 0 or not got:
                 if self.next:                              # queued clip first, it also ends a loop
@@ -364,7 +393,7 @@ class Sound:
                         break
                 else:
                     self._close()
-        hold = IDLE_HOLD_S * (self.rate or 8000) * OVERSAMPLE
+        hold = IDLE_HOLD_S * (self.rate or 8000) * self.os
         while done < HALF:                                     # nothing playing
             if self.ramp >= RAMP and self.idle < hold:         # stay at mid for a while
                 n = min(HALF - done, hold - self.idle)
