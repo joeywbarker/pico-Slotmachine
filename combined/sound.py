@@ -14,15 +14,15 @@
 # (10-bit, 1024 levels) sounded clearest on the cabinet, so it is the default. Without the filter a
 # class-D amp (~300 kHz clock) can beat against it and whistle; 488 kHz (8-bit) avoids that. The line
 # is held at 0 V (no carrier at all) whenever nothing has played for IDLE_HOLD_S. It ramps up to mid
-# level over 64 ms before a sound and back down after, so there is no thump.
+# level over 46 ms before a sound and back down after, so there is no thump.
 # SND:PWM:<8|9|10> picks 488 / 244 / 122 kHz live if one of the others sounds cleaner on your amp.
 #
-# How it plays without stalling the game: the PWM runs at the carrier rate, and one DMA
-# channel, paced by a DMA timer at twice the clip's sample rate (16 kHz for the 8 kHz clips), copies
-# levels from a 4 KB ring buffer into the PWM compare register. Every second level is the average of
-# two neighbouring samples (linear interpolation), which takes most of the "staircase" hiss out of
-# 8 kHz playback. update() (called from the main loop) refills whichever half of the ring the DMA is
-# not reading, 1024 levels (64 ms) at a time, converted by a viper function.
+# How it plays without stalling the game: the PWM runs at the carrier rate, and DMA, paced by a DMA timer
+# at a fixed 22.05 kHz (2.3.0), copies levels from an 8 KB ring buffer into the PWM compare register.
+# update() (called from the main loop) refills whichever half of the ring the DMA is not reading,
+# 2048 levels (93 ms) at a time. A viper resampler turns any clip rate (8-48 kHz) into 22.05 kHz with
+# linear interpolation, and can play a clip at any pitch (semitones), so a few short clips make rising
+# runs like the coin tally, and the DMA rate never changes between clips (no glitch between notes).
 # Stall-proof (2.2.3): two play channels (one per half) chain through two "cleaner" channels:
 #   play half 0 -> wipe half 0 to rest level -> play half 1 -> wipe half 1 -> play half 0 ...
 # A wipe is an unpaced memory copy (~8 us), so there is no gap. If the main loop is ever late (flash
@@ -36,15 +36,19 @@ import micropython
 from machine import Pin, PWM, mem32
 import rp2
 import uctypes
+from array import array
 
 SFX_DIR = "sfx/"
 DEFAULT_BITS = 10            # PWM resolution: 10 -> 122 kHz (clearest on the cabinet), 9 -> 244, 8 -> 488 kHz at 125 MHz
-RAMP = 1024                  # output levels (64 ms) to bring the line between 0 V and mid level
+RAMP = 1024                  # output levels (46 ms) to bring the line between 0 V and mid level
 IDLE_HOLD_S = 8              # keep the carrier at mid this long after the last sound, then switch it off
-OVERSAMPLE = 2               # output levels per sample for 8-11 kHz clips (interpolated); 16 kHz+ clips play 1:1
-HALF = 1024                  # output levels per half of the ring buffer (64 ms at 16 kHz)
-RING_BYTES = HALF * 4        # two halves of 16-bit levels = 4096 bytes
-HALF_BITS = 11               # 2 ** 11 = 2048 bytes: each DMA address wraps inside its own half
+OUT_RATE = 22050             # output levels per second, fixed (2.3.0): every clip is resampled to this rate
+HALF = 2048                  # output levels per half of the ring buffer (93 ms at 22.05 kHz)
+RING_BYTES = HALF * 4        # two halves of 16-bit levels = 8192 bytes
+HALF_BITS = 12               # 2 ** 12 = 4096 bytes: each DMA address wraps inside its own half
+QUEUE_MAX = 24               # clips that can wait to follow the current one (sequences, e.g. the coin tally)
+# Pitch: semitone -> playback speed x 65536 (one octave down to two up).
+_SEMI = [int(65536 * 2 ** (k / 12)) for k in range(-12, 25)]
 _RP2350 = "RP2350" in sys.implementation._machine
 PWM_BASE = 0x400A8000 if _RP2350 else 0x40050000
 DMA_TIMER0 = 0x50000000 + (0x440 if _RP2350 else 0x420)
@@ -56,61 +60,62 @@ DEFAULT_VOLUME = 2
 
 
 @micropython.viper
-def _convert(src, dst, n: int, vol: int, mid: int, shift: int, prev: int) -> int:
-    """n signed 16-bit samples in src -> 2n PWM levels mid +- mid in dst, scaled by vol/256.
-    Each sample is preceded by the average of it and the one before (prev for the first).
-    Returns the last level, to carry into the next call."""
+def _resample(src, dst, st) -> int:
+    """Resamples signed 16-bit samples src[j:n] into PWM levels mid +- mid in dst, scaled by vol/256, with
+    linear interpolation. st (array('i')) = [j, n, want, frac, step, a, b, vol, mid, shift]: frac/step are
+    16.16 positions between sample a and sample b; step = clip rate x pitch / OUT_RATE. Writes up to want
+    levels, stops early when src runs out (j == n), saves j/frac/a/b back and returns the levels written."""
     s = ptr16(src)
     d = ptr16(dst)
+    t = ptr32(st)
+    j = t[0]
+    n = t[1]
+    want = t[2]
+    frac = t[3]
+    step = t[4]
+    a = t[5]
+    b = t[6]
+    vol = t[7]
+    mid = t[8]
+    shift = t[9]
     top = mid + mid - 2
-    p = prev
-    i = 0
-    j = 0
-    while i < n:
-        v = int(s[i])
-        if v & 0x8000:
-            v -= 0x10000
-        v = v * vol
-        if v < 0:                     # shift the magnitude so the result never depends on signed >>
-            v = mid - ((0 - v) >> shift)
-        else:
-            v = mid + (v >> shift)
-        if v < 1:
-            v = 1
-        elif v > top:
-            v = top
-        d[j] = (p + v) >> 1
-        d[j + 1] = v
-        p = v
-        j += 2
-        i += 1
-    return p
-
-
-@micropython.viper
-def _convert1(src, dst, n: int, vol: int, mid: int, shift: int, prev: int) -> int:
-    """Like _convert but one level per sample, for clips at 16 kHz and up (no interpolation needed)."""
-    s = ptr16(src)
-    d = ptr16(dst)
-    top = mid + mid - 2
-    v = prev
-    i = 0
-    while i < n:
-        v = int(s[i])
-        if v & 0x8000:
-            v -= 0x10000
-        v = v * vol
-        if v < 0:
-            v = mid - ((0 - v) >> shift)
-        else:
-            v = mid + (v >> shift)
-        if v < 1:
-            v = 1
-        elif v > top:
-            v = top
-        d[i] = v
-        i += 1
-    return v
+    k = 0
+    run = 1
+    while run and k < want:
+        while frac >= 65536 and run:
+            if j >= n:
+                run = 0
+            else:
+                a = b
+                b = int(s[j])
+                if b & 0x8000:
+                    b -= 0x10000
+                j += 1
+                frac -= 65536
+        if run:
+            x = b - a
+            f = frac >> 1                 # 15 bits: |x| * f stays inside 31 bits
+            if x < 0:
+                x = a - (((0 - x) * f) >> 15)
+            else:
+                x = a + ((x * f) >> 15)
+            v = x * vol
+            if v < 0:                     # shift the magnitude so the result never depends on signed >>
+                v = mid - ((0 - v) >> shift)
+            else:
+                v = mid + (v >> shift)
+            if v < 1:
+                v = 1
+            elif v > top:
+                v = top
+            d[k] = v
+            k += 1
+            frac += step
+    t[0] = j
+    t[3] = frac
+    t[5] = a
+    t[6] = b
+    return k
 
 
 @micropython.viper
@@ -169,8 +174,9 @@ def _wav_open(path):
 
 class Sound:
     """Clips play by priority: a clip only interrupts one of the same or lower priority,
-    so a reel tick never cuts off the jackpot siren. Up to three clips can be queued to follow;
-    playing a clip straight away (not queued) drops the queue."""
+    so a reel tick never cuts off the jackpot siren. Up to QUEUE_MAX clips can be queued to follow
+    (each at its own pitch, so a few short clips make rising runs); playing a clip straight away (not
+    queued) drops the queue. Any clip rate (8-48 kHz) is resampled to OUT_RATE, so the DMA rate never changes."""
 
     def __init__(self, pin, volume=DEFAULT_VOLUME, on=True, rate=8000, bits=DEFAULT_BITS):
         self.pin = pin
@@ -182,11 +188,12 @@ class Sound:
         self.name = None
         self.prio = -1
         self.loop = False
-        self.next = []              # up to 3 (name, prio, loop) to play after the current clip
+        self.next = []              # (name, prio, loop, semitones) to play after the current clip
         self.missing = set()
-        self.scratch = bytearray(HALF * 2)            # up to HALF samples (16 kHz+ clips: 1 level each)
-        self.os = OVERSAMPLE
-        raw = bytearray(RING_BYTES * 2)               # carve a 4 KB-aligned ring out of 8 KB
+        self.scratch = bytearray(2048)                # 1024 clip samples read ahead
+        self.st = array("i", [0] * 10)                # resampler state, see _resample
+        self.semis = 0
+        raw = bytearray(RING_BYTES * 2)               # carve an 8 KB-aligned ring out of 16 KB
         off = (-uctypes.addressof(raw)) & (RING_BYTES - 1)
         self._raw = raw
         self.ring = memoryview(raw)[off:off + RING_BYTES]
@@ -208,18 +215,10 @@ class Sound:
         self.rest_addr = uctypes.addressof(self.rest)
         self.play_ch = (rp2.DMA(), rp2.DMA())        # play half 0 / half 1 into the PWM compare register
         self.wipe_ch = (rp2.DMA(), rp2.DMA())        # wipe half 0 / half 1 once it has been played
-        self._set_rate(rate)
+        y = (machine_freq() + OUT_RATE // 2) // OUT_RATE
+        mem32[DMA_TIMER0] = (1 << 16) | min(0xFFFF, y)   # output rate = sys_clk * 1 / y
         self._start()
         self.fill_half = 0          # the half the next refill goes into
-
-    def _set_rate(self, rate):
-        if rate == self.rate:
-            return
-        self.os = OVERSAMPLE if rate <= 11025 else 1    # 8 kHz -> 16 kHz out; 16 kHz -> 16 kHz; 22 kHz -> 22 kHz
-        out = rate * self.os
-        y = (machine_freq() + out // 2) // out
-        mem32[DMA_TIMER0] = (1 << 16) | min(0xFFFF, y)   # output rate = sys_clk * 1 / y
-        self.rate = rate
 
     def _set_rest(self, level):
         self.rest[0] = level & 0xFF
@@ -254,18 +253,19 @@ class Sound:
         return any(ch.active() for ch in self.play_ch + self.wipe_ch)
 
     # ------------------------------------------------------------ public
-    def play(self, name, prio=1, loop=False, queue=False):
+    def play(self, name, prio=1, loop=False, queue=False, semis=0):
+        """semis: pitch in semitones (-12 .. +24); the clip also gets shorter/longer."""
         if not self.on or name in self.missing:
             return
-        if self.f and self.left > 0:
+        if self.f:
             if queue:
-                if len(self.next) < 3:
-                    self.next.append((name, prio, loop))
+                if len(self.next) < QUEUE_MAX:
+                    self.next.append((name, prio, loop, semis))
                 return
             if prio < self.prio:
                 return
         self.next = []
-        if not self._open(name, prio, loop):
+        if not self._open(name, prio, loop, semis):
             return
         # Start right away: overwrite the half the DMA reaches next.
         p = self._playing_half()
@@ -319,7 +319,7 @@ class Sound:
             self.silence()
 
     def update(self):
-        """Call often (at least every 60 ms): refills the half of the ring the DMA has left."""
+        """Call often (at least every 90 ms): refills the half of the ring the DMA has left."""
         p = self._playing_half()
         if p is None:
             if not self._running():                  # chain broken (should not happen): start over
@@ -341,7 +341,7 @@ class Sound:
         Pin(self.pin, Pin.IN)
 
     # ------------------------------------------------------------ inside
-    def _open(self, name, prio, loop):
+    def _open(self, name, prio, loop, semis=0):
         self._close()
         try:
             f, rate, n = _wav_open(SFX_DIR + name + ".wav")
@@ -349,8 +349,14 @@ class Sound:
             print("SOUND: can't play %s (%s)" % (name, e))
             self.missing.add(name)
             return False
-        self._set_rate(rate)
-        self.f, self.left, self.name, self.prio, self.loop = f, n, name, prio, loop
+        self.rate = rate
+        semis = max(-12, min(24, semis))
+        st = self.st
+        st[0] = st[1] = 0                            # nothing read ahead yet
+        st[3] = 2 << 16                              # pull two samples (a, b) before the first level
+        st[4] = rate * _SEMI[semis + 12] // OUT_RATE
+        st[5] = st[6] = 0
+        self.f, self.left, self.name, self.prio, self.loop, self.semis, self.n = f, n, name, prio, loop, semis, n
         return True
 
     def _close(self):
@@ -367,33 +373,34 @@ class Sound:
             self.ramp += n
             done += n
             self.prev = (self.mid * self.ramp) >> 10
+        st = self.st
         while done < HALF and self.f:
             self.idle = 0
-            room = (HALF - done) // self.os
-            if room == 0:
-                break
-            want = min(room, self.left)
-            got = self.f.readinto(memoryview(self.scratch)[:want * 2]) // 2 if want else 0
-            if got:
-                conv = _convert if self.os == 2 else _convert1
-                self.prev = conv(self.scratch, dst[done * 2:], got, VOL_SCALE[self.volume],
-                                 self.mid, self.shift, self.prev)
-                done += got * self.os
+            if st[0] >= st[1]:                                 # read the next 1024 samples of the clip
+                want = min(len(self.scratch) // 2, self.left)
+                got = self.f.readinto(memoryview(self.scratch)[:want * 2]) // 2 if want else 0
                 self.left -= got
-            if self.left <= 0 or not got:
-                if self.next:                              # queued clip first, it also ends a loop
-                    opened = False
-                    while self.next and not opened:
-                        name, prio, loop = self.next.pop(0)
-                        opened = self._open(name, prio, loop)
-                    if not opened:
-                        break
-                elif self.loop and got:                    # loop: rewind to the first sample
-                    if not self._open(self.name, self.prio, True):
-                        break
-                else:
-                    self._close()
-        hold = IDLE_HOLD_S * (self.rate or 8000) * self.os
+                st[0], st[1] = 0, got
+                if not got:                                    # clip over
+                    if self.next:                              # queued clip first, it also ends a loop
+                        opened = False
+                        while self.next and not opened:
+                            name, prio, loop, semis = self.next.pop(0)
+                            opened = self._open(name, prio, loop, semis)
+                        if not opened:
+                            self._close()
+                    elif self.loop and self.n:                 # loop: rewind to the first sample
+                        if not self._open(self.name, self.prio, True, self.semis):
+                            self._close()
+                    else:
+                        self._close()
+                    continue
+            st[2] = HALF - done
+            st[7] = VOL_SCALE[self.volume]
+            st[8] = self.mid
+            st[9] = self.shift
+            done += _resample(self.scratch, dst[done * 2:], st)
+        hold = IDLE_HOLD_S * OUT_RATE
         while done < HALF:                                     # nothing playing
             if self.ramp >= RAMP and self.idle < hold:         # stay at mid for a while
                 n = min(HALF - done, hold - self.idle)

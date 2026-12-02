@@ -84,7 +84,7 @@ try:
 except Exception:
     _poll = None
 
-FW_VERSION = "2.2.4"
+FW_VERSION = "2.3.0"
 VERSION = 5              # older apps check this with "ping" -> "HELLO picoslot 5"
 
 # "continuous" = 360 degree MG90S (spins forever, no position control)
@@ -1340,7 +1340,12 @@ class Pachislo:
             self.bet += 1
             added += 1
         if added:
-            sfx("coin_rattle" if added > 1 else ("coin_clink2" if self.credits else "coin_drop"))
+            if added > 1 and "coin_rattle" in SOUND_MAP:      # MAX BET with its own sound picked
+                sfx("coin_rattle")
+            else:                                          # each credit a coin, one step higher (1-2-3)
+                ev = "coin_clink2" if self.credits or added > 1 else "coin_drop"
+                for k in range(self.bet - added, self.bet):
+                    sfx(ev, queue=k > self.bet - added, semis=BET_SEMIS[min(k, 3)])
             print("BET", self.bet)
             self.state = "ready"
             _show.enter(S_BET, time.ticks_ms())       # restart the token-drop flash
@@ -1425,6 +1430,8 @@ class Pachislo:
         sfx({"win": "small_win", "reg": "bonus_fanfare", "big": "jackpot_siren", "bonus": "payout_chime",
              "loss": "near_miss" if near else "loss_tone"}[o],
             P_BIG if o in ("reg", "big") else P_RESULT, queue=True)
+        if pay > 0:
+            sfx_tally(pay, P_BIG if o in ("reg", "big") else P_RESULT)
         self.state = "result"
         self.result_at = time.ticks_ms()
         self.report()
@@ -1703,7 +1710,8 @@ def clip_for(event):
     return clip
 
 
-def sfx(name, prio=P_BUTTON, loop=False, queue=False):
+def sfx(name, prio=P_BUTTON, loop=False, queue=False, semis=0):
+    """Plays the clip for game moment `name` (sounds.json or built-in), semis = pitch in semitones."""
     if not SND[0]:
         return
     if name == "error_beep":
@@ -1713,7 +1721,26 @@ def sfx(name, prio=P_BUTTON, loop=False, queue=False):
         _last_err_beep[0] = now
     clip = clip_for(name)
     if clip:
-        SND[0].play(clip, prio, loop, queue)
+        SND[0].play(clip, prio, loop, queue, semis)
+
+
+BET_SEMIS = (0, 4, 7, 12)      # BET 1, 2, 3 (and beyond): the coin sound climbs a major chord
+TALLY_STEP = (0, 4, 7, 12)     # coin tally: 1-2-3-4, then the same a whole tone higher each round
+TALLY_MAX = 16                 # most coin notes in one tally (bigger wins just top out)
+
+
+def sfx_tally(credits, prio=P_RESULT):
+    """Coin roll-up after a win: one short coin per credit (up to TALLY_MAX), rising 1-2-3-4 a step
+    higher each round, then a ding. Queued after the result sound. Silent if 'coin tally' is mapped to ""."""
+    if not SND[0] or credits <= 0 or SOUND_MAP.get("tally_coin") == "":
+        return
+    coin = clip_for("tally_coin") or "tally_coin"
+    n = min(credits, TALLY_MAX)
+    top = 0
+    for i in range(n):
+        top = TALLY_STEP[i % 4] + 2 * (i // 4)
+        SND[0].play(coin, prio, False, True, top)
+    SND[0].play(clip_for("tally_ding") or "tally_ding", prio, False, True, min(top, 12))
 
 
 def free_bytes():

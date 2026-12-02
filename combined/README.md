@@ -38,9 +38,10 @@ Inject power at both ends of a long strip.
 
 ## Cabinet sound
 
-The sound effects come out of the **cabinet speaker**, not the phone. `sound.py` plays the clips in `sfx/` (16 kHz mono
-16-bit WAV since firmware 2.2.4, 20 clips, 664 KB on the Pico's flash; made by `tools/make_sfx.py`) as PWM audio on one
-pin: a 122 kHz PWM carrier with 1024 levels, fed by DMA at 16000 samples a second, so the reels, buttons and LEDs never wait on it. A filter turns it into a normal
+The sound effects come out of the **cabinet speaker**, not the phone. `sound.py` plays the clips in `sfx/` (22.05 kHz mono
+16-bit WAV since firmware 2.3.0, 22 clips, 950 KB on the Pico's flash; made by `tools/make_sfx.py`) as PWM audio on one
+pin: a 122 kHz PWM carrier with 1024 levels, fed by DMA at a fixed 22050 levels a second (any clip rate is resampled,
+at any pitch: the bet coins, reel stops and coin tally are short clips played rising), so the reels, buttons and LEDs never wait on it. A filter turns it into a normal
 line-level signal for the amp. This cabinet has an XH-A232 stereo class-D board (TPA3110 type) on 12 V from an
 MT3608 boost converter. A plain PWM tone from GP14 through about 600 Ω has played through it on the real cabinet.
 

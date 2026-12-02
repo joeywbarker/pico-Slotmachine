@@ -1568,7 +1568,7 @@ class MainActivity : Activity() {
         private val SOUND_CLIPS = listOf(
             "jackpot_siren", "bonus_fanfare", "small_win", "payout_chime", "payout_shower", "near_miss", "loss_tone",
             "reel_start", "reel_tick", "reel_tick2", "reel_stop_1", "reel_stop_2", "reel_stop_3", "reels_stopped",
-            "coin_drop", "coin_clink2", "coin_rattle", "button_click", "error_beep", "attract_loop")
+            "coin_drop", "coin_clink2", "coin_rattle", "tally_coin", "tally_ding", "button_click", "error_beep", "attract_loop")
         private const val PICK_AUDIO = 41
         /** main.py on the Pico: loads the precompiled slot program (slot.mpy). */
         private const val PICO_LOADER = "# Starts the slot program. It is precompiled as slot.mpy, because the ~90 KB source is too big\n" +

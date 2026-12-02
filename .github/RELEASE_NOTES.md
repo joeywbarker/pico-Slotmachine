@@ -2,7 +2,20 @@
 
 Service, calibration and diagnostics console for the one-Pico slot machine (3 servo reels + LED light show) over USB-C.
 
-## What's new (slot firmware 2.2.4): brighter 16 kHz sounds
+## What's new (slot firmware 2.3.0): 22 kHz sound with rising runs
+
+- The Pico now outputs sound at a fixed **22 kHz** and can play any clip at any **pitch**. All built-in sounds are
+  remade at 22 kHz (950 KB of flash).
+- **Bet:** each credit drops a coin one step higher (1-2-3). MAX BET runs all three up quickly.
+- **Reel stops:** the same thud, a step higher for each reel.
+- **Coin tally:** after a win, one short coin per credit (up to 16) climbs 1-2-3-4 and a step higher each round,
+  ending on a ding. Bigger wins run longer and higher.
+- Your own sounds at any rate (8, 16 or 22 kHz) still play.
+- **Install controller** now checks the Pico's free flash first and stops with a clear message if the update
+  doesn't fit, instead of leaving half-copied sounds.
+- Tap **Install controller** once (copies the new sounds; takes a few minutes).
+
+## Slot firmware 2.2.4: brighter 16 kHz sounds
 
 - All 20 built-in cabinet sounds are remade at **16 kHz** (they were 8 kHz, which cuts everything above 4 kHz and
   sounds dull and hissy). They now carry sound up to about 7 kHz and are levelled to the same loudness.
