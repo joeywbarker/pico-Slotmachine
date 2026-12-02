@@ -163,8 +163,13 @@ pachislo machine. Credits are pretend play tokens: no money goes in or out, it's
 
 1. **Attract:** pachislo attract lights until someone presses BET.
 2. **BET** drops in a play token and bets 1, 2, 3 (bet lamps fill a third of the strip each). **MAX BET** bets 3 at once.
-3. **LEVER** spins all three reels with the spin-chase lights. No lever wired? Hold BET for 0.7 s, or press BET again at 3.
+3. **LEVER** (the spin button) spins all three reels with the spin-chase lights. Nothing else starts a spin, and it
+   needs a bet on (since 2.4.0, holding BET or pressing BET again at 3 no longer spins).
 4. **STOP 1/2/3** halt each reel (after 0.4 s). Reels left spinning stop themselves after 30 s.
+   **Auto stop mode** (app: Bench & Play → *How the reels stop*, or `CFG:STOPMODE:AUTO`, kept by Save to Pico Flash):
+   LEVER or MAX BET spins all three and they stop by themselves, like a regular slot machine. Every spin gets a new
+   random stop order, random gaps (0.25-1.3 s) and a first stop at the set spin time ±35 % (`CFG:SPINTIME:<ms>`,
+   1-10 s, default 3 s). A "reach" holds the last reel 0.8-2.5 s longer. The STOP buttons do nothing in this mode.
 5. Like a real machine the result is drawn at the lever pull. With 180° servos the reels "slip" onto it (7-7-7 big,
    BAR-BAR-BAR regular, BELL-BELL-BELL win). With 360° servos the lights tell you:
    **win** = white strobe then gold, **regular bonus** = blue wipe (+15 and 4 bonus games), **big bonus** = rainbow

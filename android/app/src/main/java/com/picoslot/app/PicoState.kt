@@ -70,6 +70,8 @@ data class PicoState(
     val volume: Int = 2,              // 0-10
     val audio: String? = null,        // OK, OFF, NOPIN (no sound pin), NOFILES (sound.py missing)
     val attractSound: Boolean? = null, // idle jingle every 2 min; null: firmware before 2.1.4
+    val stopMode: String? = null,     // SKILL (STOP buttons) or AUTO (reels stop by themselves); null: firmware before 2.4.0
+    val spinMs: Int? = null,          // AUTO mode base spin time
 ) {
     companion object {
         /** "STATE:MODE=DIAG,LEDS=200,...,PINS=0,2,4,...,TRIMS=1050,1950,1500,...": values without "=" belong to the key before. */
@@ -99,6 +101,8 @@ data class PicoState(
                 volume = fields["VOL"]?.firstOrNull()?.toIntOrNull() ?: 2,
                 audio = fields["AUDIO"]?.firstOrNull(),
                 attractSound = fields["ATR"]?.firstOrNull()?.let { it == "1" },
+                stopMode = fields["STOP"]?.firstOrNull(),
+                spinMs = fields["SPINMS"]?.firstOrNull()?.toIntOrNull(),
             )
         }.getOrNull()
     }

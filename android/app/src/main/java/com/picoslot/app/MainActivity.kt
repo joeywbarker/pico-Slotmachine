@@ -80,6 +80,11 @@ class MainActivity : Activity() {
     private lateinit var presetBox: LinearLayout
     private lateinit var soundToggle: Button
     private lateinit var attractToggle: Button
+    private lateinit var skillStopButton: Button
+    private lateinit var autoStopButton: Button
+    private lateinit var stopModeNote: TextView
+    private lateinit var spinTimeBar: SeekBar
+    private lateinit var spinTimeLabel: TextView
     private lateinit var soundBar: SeekBar
     private lateinit var soundLabel: TextView
     private lateinit var soundNote: TextView
@@ -310,6 +315,30 @@ class MainActivity : Activity() {
             }
             c.addView(meter, lp(top = 10))
             grid(c, listOf("BET +1" to "bet", "MAX BET" to "maxbet", "CASH OUT" to "cashout", "Payout show" to "payout"), cols = 4)
+        }
+
+        // How the reels stop in the game: STOP buttons (skill stop) or by themselves like a regular slot machine.
+        card(box, "How the reels stop", null).also { c ->
+            stopModeNote = label("")
+            c.addView(stopModeNote, lp(top = 4))
+            val line = LinearLayout(this)
+            fun pick(mode: String) {
+                if (state?.stopMode == null) return toast("Tap Install controller first: this Pico's program only has STOP buttons.")
+                send("CFG:STOPMODE:$mode")
+                ui.postDelayed(refresh, 300)
+            }
+            skillStopButton = plainButton("STOP buttons", 13f) { pick("SKILL") }.also { controls += it }
+            autoStopButton = plainButton("Auto stop", 13f) { pick("AUTO") }.also { controls += it }
+            line.addView(skillStopButton, LinearLayout.LayoutParams(0, dp(44), 1f))
+            line.addView(autoStopButton, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginStart = dp(6) })
+            c.addView(line, lp(top = 10))
+            spinTimeLabel = label("")
+            c.addView(spinTimeLabel, lp(top = 12))
+            spinTimeBar = SeekBar(this).apply { max = 18; progress = 4 }      // 1.0 to 10.0 s in 0.5 s steps
+            c.addView(spinTimeBar, lp(top = 4))
+            seek(spinTimeBar, { "Auto stop spin time · about ${spinSecs(it)} s (varies every spin)" }, spinTimeLabel) { v, final ->
+                if (final) { send("CFG:SPINTIME:${1000 + v * 500}"); ui.postDelayed(refresh, 300) }
+            }
         }
 
         // Custom patterns (pattern editor)
@@ -908,10 +937,31 @@ class MainActivity : Activity() {
         markChip(s.preset)
         if (briBar !in dragging) { briBar.progress = s.brightness; briLabel.text = "Master brightness · ${s.brightness} / 255 (${s.brightness * 100 / 255}%)" }
         if (!ledCount.hasFocus()) ledCount.setText(s.leds.toString())
+        showStopMode(s)
         showSound(s)
         for (r in 0 until 3) showTrim(r, s.trims[r])
         if (!pinDraftEdited) loadPins(s.pins) else refreshPins()
         if (firstState) log("Settings loaded from the Pico: ${s.leds} LEDs, brightness ${s.brightness}, show \"${s.preset}\", ${s.mode.lowercase()} mode.")
+    }
+
+    private fun spinSecs(progress: Int) = "%.1f".format(1 + progress * 0.5)
+
+    private fun showStopMode(s: PicoState) {
+        val auto = s.stopMode == "AUTO"
+        skillStopButton.setBackgroundResource(if (s.stopMode == "SKILL") R.drawable.bg_button_primary else R.drawable.bg_button_ghost)
+        autoStopButton.setBackgroundResource(if (auto) R.drawable.bg_button_primary else R.drawable.bg_button_ghost)
+        stopModeNote.text = when (s.stopMode) {
+            null -> "This Pico's program only has STOP buttons. Tap Install controller (Diagnostics tab) to get Auto stop."
+            "AUTO" -> "Auto stop: the lever or MAX BET spins all 3 reels, and they stop by themselves in a random order " +
+                "at random times. The STOP buttons do nothing. Tap Save to Pico Flash to keep this after power-off."
+            else -> "STOP buttons: press STOP 1, 2 and 3 to stop each reel yourself. Tap Save to Pico Flash to keep this after power-off."
+        }
+        spinTimeBar.isEnabled = s.stopMode != null && fw != null
+        val ms = s.spinMs
+        if (ms != null && spinTimeBar !in dragging) {
+            spinTimeBar.progress = ((ms - 1000) / 500).coerceIn(0, 18)
+            spinTimeLabel.text = "Auto stop spin time · about ${spinSecs(spinTimeBar.progress)} s (varies every spin)"
+        }
     }
 
     private fun showSound(s: PicoState) {
