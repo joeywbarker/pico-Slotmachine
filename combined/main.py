@@ -316,8 +316,11 @@ INPUTS = {
     # 12: ("door", "level"),    # cabinet door switch
 }
 DEBOUNCE_MS = 30
-SPIN_DEBOUNCE_MS = 80      # the inputs that start a spin (LEVER, MAX BET) must read pressed this long: a stray
-                           # spike on a long button wire (servo / amp noise) can't start the reels by itself
+SPIN_DEBOUNCE_MS = 80      # LEVER, MAX BET and BET must read pressed (and released) this long: a stray
+                           # spike on a long button wire (servo / amp noise) can't bet or start the reels by itself
+CHATTER_PRESSES = 5        # a game button that "presses" this many times within CHATTER_WINDOW_MS is flickering:
+CHATTER_WINDOW_MS = 2_000  # it is ignored for CHATTER_LOCK_MS and the console says which pin (check its wiring)
+CHATTER_LOCK_MS = 10_000
 
 # Optional UART from the Arduino Uno helper (Uno TX -> divider -> GP21).
 USE_UART = False             # Uno helper not needed on the one-Pico build
@@ -1010,6 +1013,8 @@ class Button:
     def __init__(self, pin_no, evt=None, debounce=DEBOUNCE_MS):
         self.pin = Pin(pin_no, Pin.IN, Pin.PULL_UP) if pin_no is not None else None
         self.debounce = debounce
+        self.recent = []             # times of the last presses (chatter guard, game buttons only)
+        self.locked_until = None
         self.pin_no = pin_no
         self.evt = evt
         self.stable = self.pin.value() if self.pin else 1
@@ -1031,11 +1036,29 @@ class Button:
             self.stable = raw
             self.down_at = now if raw == 0 else None
             self.hold_fired = False
+            if raw == 0 and self.debounce > DEBOUNCE_MS and self._chatter(now):
+                return False
             if self.evt and _mode_now[0] == "app":
                 print("EVT:BTN:%s:%d" % (self.evt, 1 if raw == 0 else 0))
             elif raw == 0 and self.evt:
                 print("BTN %s GP%d" % (self.evt, self.pin_no))   # says which input started a game action
             return raw == 0          # 0 = pressed (pulled to GND)
+        return False
+
+    def _chatter(self, now):
+        """True while this button is locked out for flickering by itself."""
+        if self.locked_until is not None:
+            if time.ticks_diff(now, self.locked_until) < 0:
+                return True
+            self.locked_until = None
+            print("BTN %s GP%d works again" % (self.evt, self.pin_no))
+        self.recent = [t for t in self.recent if time.ticks_diff(now, t) < CHATTER_WINDOW_MS] + [now]
+        if len(self.recent) >= CHATTER_PRESSES:
+            self.recent = []
+            self.locked_until = time.ticks_add(now, CHATTER_LOCK_MS)
+            print("BTN %s GP%d is flickering by itself: ignored for %d s. Check its wire and GND." % (
+                self.evt, self.pin_no, CHATTER_LOCK_MS // 1000))
+            return True
         return False
 
     def held(self, ms):
@@ -1927,7 +1950,7 @@ def build_hw():
     BTN.clear()
     for key, name in PIN_ROLES:
         if name not in ("servo1", "servo2", "servo3", "led", "motor", "audio", "knob"):
-            BTN[name] = Button(PINS[name], key, SPIN_DEBOUNCE_MS if name in ("lever", "maxbet") else DEBOUNCE_MS)
+            BTN[name] = Button(PINS[name], key, SPIN_DEBOUNCE_MS if name in ("lever", "maxbet", "bet") else DEBOUNCE_MS)
     PAY[0] = Payout(REELS) if PAYOUT_ENABLED else None
     if _game:
         _game.payout = PAY[0]

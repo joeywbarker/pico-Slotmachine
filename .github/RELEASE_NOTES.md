@@ -13,6 +13,9 @@ Service, calibration and diagnostics console for the one-Pico slot machine (3 se
   MAX BET and all 3 reels spin, then stop by themselves. Every spin is different: random stop order, random gaps,
   a random spin time around the one you set (1-10 s), and small wins land on different symbols. A "reach" holds the
   last reel longer. **STOP buttons** keeps the old skill-stop game.
+- **Flickering BET / MAX BET:** BET now also needs 80 ms of steady press. A game button that "presses" 5 times in
+  2 seconds by itself is ignored for 10 seconds, and the console names its pin (for example
+  `BTN MAXBET GP1 is flickering by itself`). That pin's wire needs a look.
 - The random numbers now start from a different place at every power-up (they used to repeat the same sequence).
 - Tap **Install controller** once. Then pick the mode and tap **Save to Pico Flash** to keep it after power-off.
 
