@@ -3,8 +3,8 @@
 # Power-up goes straight into STANDALONE (the pachislo skill-stop game) with the settings saved in
 # config.json. Nothing waits for USB: the phone app is an occasional service / calibration console.
 #
-#   STANDALONE: BET inserts play tokens and bets 1-3, MAX BET bets 3, the LEVER (spin button) spins
-#     (or hold BET / press BET again at 3), STOP 1/2/3 stop each reel, then the lights show
+#   STANDALONE: BET inserts play tokens and bets 1-3, MAX BET bets 3, only the LEVER (spin button) spins
+#     (and only with a bet on), STOP 1/2/3 stop each reel (or they stop by themselves in AUTO stop mode), then the lights show
 #     WIN / REGULAR BONUS / BIG BONUS / LOSS. CASH OUT empties the credit meter.
 #     Credits are pretend play tokens: no money, nothing to buy, just a decorative novelty.
 #   DIAG: the app drives the reels directly (SPIN / STOP / JOG), cabinet button presses are reported
@@ -14,12 +14,15 @@
 #   PING                       -> PONG:FW=<ver>
 #   GET:STATE                  -> STATE:MODE=<STANDALONE|DIAG>,LEDS=<n>,BRI=<0-255>,PRESET=<id>,PINS=<13 GPs>,
 #                                 TRIMS=<9 us>,UPTIME=<s>,DIRTY=<0|1>,SERVO=<CONT|POS>,SND=<0|1>,VOL=<0-10>,
-#                                 AUDIO=<OK|OFF|NOPIN|NOFILES>,PWM=<8|9|10>
+#                                 AUDIO=<OK|OFF|NOPIN|NOFILES>,PWM=<8|9|10>,ATR=<0|1>,STOP=<SKILL|AUTO>,SPINMS=<ms>
 #   MODE:<STANDALONE|DIAG>     SPIN:<ALL|1|2|3>     STOP:<ALL|1|2|3>     JOG:<1|2|3>:<delta_us>
 #   LED:PRESET:<id>            LED:BRI:<0-255>      LED:TEST:<RED|GREEN|BLUE|WALK|OFF>
 #   CFG:LEDS:<1-300>           CFG:TRIM:<1|2|3>:<min_us>,<max_us>,<stop_us>
 #   CFG:PINS:S1=<g>,S2=<g>,S3=<g>,LED=<g>,B1=<g>,B2=<g>,B3=<g>,BS=<g>   (also BET MAXBET CASH RST MOTOR AUD VOLUP VOLDN KNOB)
 #   CFG:SAVE                   CFG:RESET            SYS:BOOTSEL
+#   CFG:STOPMODE:<SKILL|AUTO>  SKILL = STOP 1/2/3 stop the reels (pachislo). AUTO = like a regular slot machine:
+#                              LEVER / MAX BET spins all 3, they stop by themselves in a random order, at random times.
+#   CFG:SPINTIME:<1000-10000>  AUTO mode: about how long (ms) the reels spin before the first one stops
 #   SND:ON   SND:OFF   SND:VOL:<0-10>   SND:TEST:<clip name, e.g. jackpot_siren>   SND:STOP
 #   SND:PWM:<8|9|10>           sound carrier 488 / 244 / 122 kHz
 #   SND:ATTRACT:<ON|OFF>       the idle attract jingle (every 2 minutes)
@@ -84,7 +87,7 @@ try:
 except Exception:
     _poll = None
 
-FW_VERSION = "2.3.0"
+FW_VERSION = "2.4.0"
 VERSION = 5              # older apps check this with "ping" -> "HELLO picoslot 5"
 
 # "continuous" = 360 degree MG90S (spins forever, no position control)
@@ -170,6 +173,7 @@ DEFAULT_LEDS = 200
 DEFAULT_BRI = 100          # LED brightness cap 0-255 (100 = ~40%), keeps a full-white frame inside the PSU budget
 CONTINUOUS_SPAN_US = 450   # 360 servos: full-speed pulse distance from the stop pulse
 DEFAULT_VOLUME = 2         # cabinet sound 0-10. Low on purpose: GP14 may go straight into the amp's line input
+DEFAULT_SPIN_MS = 3_000    # AUTO stop mode: base spin time before the first reel stops
 DEFAULT_PWM_BITS = 10      # sound carrier: 10 = 122 kHz (default, clearest on the cabinet with the RC filter), 9 = 244, 8 = 488 kHz
 
 
@@ -184,7 +188,8 @@ def default_trims():
 def default_config():
     return {"led_count": DEFAULT_LEDS, "max_brightness": DEFAULT_BRI, "preset_id": "auto",
             "servo_trims": default_trims(), "pin_map": dict(DEFAULT_PINS),
-            "sound_on": True, "volume": DEFAULT_VOLUME, "pwm_bits": DEFAULT_PWM_BITS, "attract_sound": True}
+            "sound_on": True, "volume": DEFAULT_VOLUME, "pwm_bits": DEFAULT_PWM_BITS, "attract_sound": True,
+            "stop_mode": "skill", "spin_ms": DEFAULT_SPIN_MS}
 
 
 def trim_error(t):
@@ -250,6 +255,11 @@ def load_config():
         cfg["attract_sound"] = saved["attract_sound"]
     if isinstance(saved.get("preset_id"), str):
         cfg["preset_id"] = saved["preset_id"]
+    if saved.get("stop_mode") in ("skill", "auto"):
+        cfg["stop_mode"] = saved["stop_mode"]
+    v = saved.get("spin_ms")
+    if isinstance(v, int) and 1_000 <= v <= 10_000:
+        cfg["spin_ms"] = v
     t = saved.get("servo_trims")
     if isinstance(t, list) and len(t) == 3 and not any(trim_error(x) for x in t):
         cfg["servo_trims"] = t
@@ -306,6 +316,11 @@ INPUTS = {
     # 12: ("door", "level"),    # cabinet door switch
 }
 DEBOUNCE_MS = 30
+SPIN_DEBOUNCE_MS = 80      # LEVER, MAX BET and BET must read pressed (and released) this long: a stray
+                           # spike on a long button wire (servo / amp noise) can't bet or start the reels by itself
+CHATTER_PRESSES = 5        # a game button that "presses" this many times within CHATTER_WINDOW_MS is flickering:
+CHATTER_WINDOW_MS = 2_000  # it is ignored for CHATTER_LOCK_MS and the console says which pin (check its wiring)
+CHATTER_LOCK_MS = 10_000
 
 # Optional UART from the Arduino Uno helper (Uno TX -> divider -> GP21).
 USE_UART = False             # Uno helper not needed on the one-Pico build
@@ -449,6 +464,16 @@ PURPLE = (160, 0, 255)
 
 # Simple pseudo-random (no dependency on urandom differences between ports)
 _seed = 12345
+try:                       # a different sequence every power-up (the RP2040's ring oscillator noise)
+    _seed = int.from_bytes(os.urandom(4), "little") & 0x7FFFFFFF
+except Exception:
+    _seed = time.ticks_us() & 0x7FFFFFFF
+
+
+def rnd_mix(v):
+    """Stir an outside value (like the exact microsecond of a lever pull) into the random sequence."""
+    global _seed
+    _seed = (_seed ^ (v * 2654435761)) & 0x7FFFFFFF
 
 
 def rnd(n):
@@ -985,8 +1010,11 @@ class Button:
     pressed() returns True once per press (debounced). In DIAG mode every debounced change is
     reported as EVT:BTN:<id>:<1 pressed | 0 released>."""
 
-    def __init__(self, pin_no, evt=None):
+    def __init__(self, pin_no, evt=None, debounce=DEBOUNCE_MS):
         self.pin = Pin(pin_no, Pin.IN, Pin.PULL_UP) if pin_no is not None else None
+        self.debounce = debounce
+        self.recent = []             # times of the last presses (chatter guard, game buttons only)
+        self.locked_until = None
         self.pin_no = pin_no
         self.evt = evt
         self.stable = self.pin.value() if self.pin else 1
@@ -1004,15 +1032,33 @@ class Button:
             self.last_raw = raw
             self.changed_at = now
             return False
-        if raw != self.stable and time.ticks_diff(now, self.changed_at) >= DEBOUNCE_MS:
+        if raw != self.stable and time.ticks_diff(now, self.changed_at) >= self.debounce:
             self.stable = raw
             self.down_at = now if raw == 0 else None
             self.hold_fired = False
+            if raw == 0 and self.debounce > DEBOUNCE_MS and self._chatter(now):
+                return False
             if self.evt and _mode_now[0] == "app":
                 print("EVT:BTN:%s:%d" % (self.evt, 1 if raw == 0 else 0))
             elif raw == 0 and self.evt:
                 print("BTN %s GP%d" % (self.evt, self.pin_no))   # says which input started a game action
             return raw == 0          # 0 = pressed (pulled to GND)
+        return False
+
+    def _chatter(self, now):
+        """True while this button is locked out for flickering by itself."""
+        if self.locked_until is not None:
+            if time.ticks_diff(now, self.locked_until) < 0:
+                return True
+            self.locked_until = None
+            print("BTN %s GP%d works again" % (self.evt, self.pin_no))
+        self.recent = [t for t in self.recent if time.ticks_diff(now, t) < CHATTER_WINDOW_MS] + [now]
+        if len(self.recent) >= CHATTER_PRESSES:
+            self.recent = []
+            self.locked_until = time.ticks_add(now, CHATTER_LOCK_MS)
+            print("BTN %s GP%d is flickering by itself: ignored for %d s. Check its wire and GND." % (
+                self.evt, self.pin_no, CHATTER_LOCK_MS // 1000))
+            return True
         return False
 
     def held(self, ms):
@@ -1284,7 +1330,8 @@ APP_TIMEOUT_MS = 8_000     # DIAG falls back to STANDALONE after this much seria
 MAX_BET = 3
 CREDIT_MAX = 50            # like a real credit meter; anything over goes to the "hopper"
 FREE_TOKENS = True         # BET with an empty meter drops in a free play token
-HOLD_TO_SPIN_MS = 700      # hold BET this long = pull the lever (no lever wired needed)
+# Only the LEVER / spin button starts a spin (and MAX BET in AUTO stop mode), and only with a bet on.
+# 2.4.0 removed "hold BET 0.7 s" and "BET again at 3" as spins: a noisy BET wire could start the reels.
 MIN_SPIN_MS = 400          # STOP buttons wait this long after the lever (reels get up to speed)
 AUTO_STOP_MS = 30_000      # reels still spinning this long stop one by one by themselves (0 = never)
 RESET_HOLD_MS = 3_000      # hold RESET this long = next odds level
@@ -1314,6 +1361,7 @@ class Pachislo:
         self.spin_at = self.result_at = 0
         self.targets = [0, 0, 0]
         self.reach = False
+        self.plan = []             # AUTO stop mode: [(ms after the lever, reel index), ...] still to stop
 
     def report(self):
         print("GAME %s %d %d %d %d %d %s" % (self.state, self.credits, self.bet, self.games,
@@ -1329,7 +1377,10 @@ class Pachislo:
         self.report()
 
     def add_bet(self, n=1):
+        spin_too = n > 1 and CFG["stop_mode"] == "auto"   # AUTO mode: MAX BET bets 3 and spins
         if self.state == "spin" or self.bonus_left:
+            if spin_too and self.bonus_left:
+                self.lever()
             return
         added = 0
         while self.bet < MAX_BET and added < n:
@@ -1350,8 +1401,8 @@ class Pachislo:
             self.state = "ready"
             _show.enter(S_BET, time.ticks_ms())       # restart the token-drop flash
             self.report()
-        elif n == 1 and self.bet == MAX_BET:
-            self.lever()                              # BET again at 3 = pull the lever
+        if spin_too and self.bet:
+            self.lever()
 
     def lever(self):
         if self.state == "spin":
@@ -1360,6 +1411,8 @@ class Pachislo:
             print("Bet first (BET or MAX BET).")
             sfx("error_beep")
             return
+        if CFG["stop_mode"] == "auto":
+            rnd_mix(time.ticks_us())                  # the moment of the pull changes the whole spin
         big, reg, win = ODDS[self.odds]
         r = rnd(1000)
         if self.bonus_left:
@@ -1373,6 +1426,9 @@ class Pachislo:
         else:
             self.outcome = "loss"
         sym = LAND_ON.get(self.outcome)
+        auto = CFG["stop_mode"] == "auto"
+        if auto and self.outcome in ("win", "bonus"):   # AUTO: small wins line up on any small symbol
+            sym = 2 + rnd(len(SYMBOLS) - 2)
         if sym is None:                               # a loss: any line except three the same
             self.targets = [rnd(len(SYMBOL_ANGLES)) for _ in range(3)]
             if self.targets[0] == self.targets[1] == self.targets[2]:
@@ -1383,6 +1439,7 @@ class Pachislo:
         self.games += 1
         self.state = "spin"
         self.spin_at = time.ticks_ms()
+        self.plan = self._stop_plan() if auto else []
         for r_ in self.reels:
             r_.start()
         print("LEVER game", self.games)
@@ -1391,8 +1448,29 @@ class Pachislo:
         lights_event("bonus" if self.bonus_left else "spin")
         self.report()
 
-    def stop(self, i):
+    def _stop_plan(self):
+        """AUTO stop mode: a fresh random stop order and random times for every spin. The first reel stops
+        after the set spin time +-35 %, the others 250-1300 ms apart; a "reach" holds the last reel longer."""
+        base = CFG["spin_ms"]
+        order = [0, 1, 2]
+        for k in (2, 1):                              # shuffle
+            j = rnd(k + 1)
+            order[k], order[j] = order[j], order[k]
+        at = base * (65 + rnd(71)) // 100
+        plan = []
+        for n, i in enumerate(order):
+            if n:
+                at += 250 + rnd(1051)
+                if n == 2 and self.reach:
+                    at += 800 + rnd(1700)             # tension before the last reel
+            plan.append((max(at, MIN_SPIN_MS), i))
+        print("AUTO plan", " ".join("%d@%d" % (i + 1, t) for t, i in plan))
+        return plan
+
+    def stop(self, i, auto=False):
         if self.state != "spin" or time.ticks_diff(time.ticks_ms(), self.spin_at) < MIN_SPIN_MS:
+            return
+        if self.plan and not auto:                    # AUTO mode: the STOP buttons do nothing
             return
         r = self.reels[i]
         if not r.stop():
@@ -1469,6 +1547,7 @@ class Pachislo:
         for r in self.reels:
             r.stop()
         self.credits = self.bet = self.bonus_left = 0
+        self.plan = []
         self.state = "attract"
         if SND[0]:
             SND[0].silence()
@@ -1487,7 +1566,12 @@ class Pachislo:
 
     def update(self):
         now = time.ticks_ms()
-        if self.state == "spin" and AUTO_STOP_MS and time.ticks_diff(now, self.spin_at) > AUTO_STOP_MS:
+        if self.state == "spin" and self.plan:        # AUTO stop mode: stop each reel when its time comes
+            t, i = self.plan[0]
+            if time.ticks_diff(now, self.spin_at) >= t:
+                self.plan.pop(0)
+                self.stop(i, auto=True)
+        elif self.state == "spin" and AUTO_STOP_MS and time.ticks_diff(now, self.spin_at) > AUTO_STOP_MS:
             for i, r in enumerate(self.reels):        # one reel per loop pass, left to right
                 if r.spinning:
                     self.stop(i)
@@ -1866,7 +1950,7 @@ def build_hw():
     BTN.clear()
     for key, name in PIN_ROLES:
         if name not in ("servo1", "servo2", "servo3", "led", "motor", "audio", "knob"):
-            BTN[name] = Button(PINS[name], key)
+            BTN[name] = Button(PINS[name], key, SPIN_DEBOUNCE_MS if name in ("lever", "maxbet", "bet") else DEBOUNCE_MS)
     PAY[0] = Payout(REELS) if PAYOUT_ENABLED else None
     if _game:
         _game.payout = PAY[0]
@@ -1972,11 +2056,11 @@ def state_line():
     pins = ",".join(str(-1 if PINS.get(n) is None else PINS[n]) for _, n in PIN_ROLES)
     trims = ",".join(str(v) for t in CFG["servo_trims"] for v in t)
     return ("STATE:MODE=%s,LEDS=%d,BRI=%d,PRESET=%s,PINS=%s,TRIMS=%s,UPTIME=%d,DIRTY=%d,SERVO=%s,"
-            "SND=%d,VOL=%d,AUDIO=%s,PWM=%d,ATR=%d") % (
+            "SND=%d,VOL=%d,AUDIO=%s,PWM=%d,ATR=%d,STOP=%s,SPINMS=%d") % (
         "DIAG" if _mode_now[0] == "app" else "STANDALONE", NUM_LEDS, BRI, CFG["preset_id"], pins, trims,
         _uptime[0] // 1000, 1 if _dirty[0] else 0, "CONT" if SERVO_MODE == "continuous" else "POS",
         1 if CFG["sound_on"] else 0, CFG["volume"], audio_status(), CFG["pwm_bits"],
-        1 if CFG["attract_sound"] else 0)
+        1 if CFG["attract_sound"] else 0, CFG["stop_mode"].upper(), CFG["spin_ms"])
 
 
 def protocol(line):
@@ -2016,9 +2100,7 @@ def _protocol(head, sub, parts):
         if game:                                   # STANDALONE: the app's buttons play the game
             print("CMD", ":".join(parts))
             if head == "SPIN":
-                if not game.bet and not game.bonus_left:
-                    game.add_bet(1)
-                game.lever()
+                game.lever()                       # needs a bet on, like the cabinet's spin button
             else:
                 for n in (range(3) if i is None else (i,)):
                     game.stop(n)
@@ -2090,6 +2172,20 @@ def _protocol(head, sub, parts):
             _dirty[0] = True
             REELS[i].apply_trim()
             return "OK:TRIM:%d" % (i + 1)
+        if sub == "STOPMODE":                      # SKILL (STOP buttons) or AUTO (stops by itself)
+            v = parts[2].strip().upper()
+            if v not in ("SKILL", "AUTO"):
+                raise ProtoError("BAD_ARG")
+            CFG["stop_mode"] = v.lower()
+            _dirty[0] = True
+            return "OK:STOPMODE=" + v
+        if sub == "SPINTIME":
+            v = int(parts[2])
+            if not 1_000 <= v <= 10_000:
+                raise ProtoError("BAD_ARG")
+            CFG["spin_ms"] = v
+            _dirty[0] = True
+            return "OK:SPINTIME=%d" % v
         if sub == "SAVE":
             save_config()
             return "OK:SAVED"
@@ -2104,6 +2200,7 @@ def _protocol(head, sub, parts):
             set_show(d["preset_id"])
             CFG["sound_on"], CFG["volume"], CFG["pwm_bits"] = d["sound_on"], d["volume"], d["pwm_bits"]
             CFG["attract_sound"] = d["attract_sound"]
+            CFG["stop_mode"], CFG["spin_ms"] = d["stop_mode"], d["spin_ms"]
             apply_pins(d["pin_map"])
             if SND[0]:
                 SND[0].set_on(CFG["sound_on"])
@@ -2417,7 +2514,7 @@ def main():
             if pach:
                 if bet_p:
                     _game.add_bet(1)
-                if b["bet"].held(HOLD_TO_SPIN_MS) or lever_p:
+                if lever_p:
                     _game.lever()
                 if max_p:
                     _game.add_bet(MAX_BET)
@@ -2432,7 +2529,7 @@ def main():
                 if b["reset"].held(RESET_HOLD_MS):
                     _game.next_odds()
             else:
-                if bet_p or lever_p:
+                if lever_p:                        # only the spin button spins (BET no longer does)
                     start_reels(None)
                 for i, p in enumerate(stops):
                     if p:

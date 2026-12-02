@@ -2,7 +2,24 @@
 
 Service, calibration and diagnostics console for the one-Pico slot machine (3 servo reels + LED light show) over USB-C.
 
-## What's new (slot firmware 2.3.0): 22 kHz sound with rising runs
+## What's new (slot firmware 2.4.0): reels only spin when you press Spin, plus Auto stop mode
+
+- **Reels no longer start by themselves.** Only the spin button (LEVER) starts a spin, and only with a bet on.
+  Holding BET for 0.7 s and pressing BET again at 3 used to count as a spin, so a noisy BET wire could bet and spin
+  on its own. Both are gone. In Diagnostic Mode the cabinet's BET button no longer spins the reels either. The
+  spin button must now read pressed for 80 ms, so a short spike on its wire is ignored. The app's SPIN button in
+  Standalone Mode also needs a bet now.
+- **Auto stop mode** (Bench & Play → *How the reels stop*): like a regular slot machine. Pull the lever or press
+  MAX BET and all 3 reels spin, then stop by themselves. Every spin is different: random stop order, random gaps,
+  a random spin time around the one you set (1-10 s), and small wins land on different symbols. A "reach" holds the
+  last reel longer. **STOP buttons** keeps the old skill-stop game.
+- **Flickering BET / MAX BET:** BET now also needs 80 ms of steady press. A game button that "presses" 5 times in
+  2 seconds by itself is ignored for 10 seconds, and the console names its pin (for example
+  `BTN MAXBET GP1 is flickering by itself`). That pin's wire needs a look.
+- The random numbers now start from a different place at every power-up (they used to repeat the same sequence).
+- Tap **Install controller** once. Then pick the mode and tap **Save to Pico Flash** to keep it after power-off.
+
+## Slot firmware 2.3.0: 22 kHz sound with rising runs
 
 - The Pico now outputs sound at a fixed **22 kHz** and can play any clip at any **pitch**. All built-in sounds are
   remade at 22 kHz (950 KB of flash).
