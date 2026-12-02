@@ -2,7 +2,18 @@
 
 Service, calibration and diagnostics console for the one-Pico slot machine (3 servo reels + LED light show) over USB-C.
 
-## What's new (slot firmware 2.4.0): reels only spin when you press Spin, plus Auto stop mode
+## What's new (slot firmware 2.4.1): less hiss between sounds, no stutter from repeat presses
+
+- After a sound, the Pico stops its carrier after **2 s** instead of 8 s, so the amp hisses for less time.
+- If the same sound is asked for again within 60 ms (a noisy button), the Pico keeps playing it instead of
+  restarting it. That restart was a source of stutter.
+- **SND:DIAG** (Diagnostics -> Serial console) now shows `LATE=` and `MAXGAP_MS=`. If LATE goes above 0, the sound
+  buffer ran dry and a gap was heard. Send that line if the stutter continues.
+- For less hiss: GP14 -> 4.7 kOhm -> amp input, with 1 kOhm and 10 nF from the amp input to GND, then Pico volume
+  9-10 and the amp knob for loudness.
+- Includes everything in 2.4.0 below. Tap **Install controller** once.
+
+## Slot firmware 2.4.0: reels only spin when you press Spin, plus Auto stop mode
 
 - **Reels no longer start by themselves.** Only the spin button (LEVER) starts a spin, and only with a bet on.
   Holding BET for 0.7 s and pressing BET again at 3 used to count as a spin, so a noisy BET wire could bet and spin
