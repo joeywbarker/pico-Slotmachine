@@ -670,14 +670,28 @@ class MainActivity : Activity() {
         }
     }
 
+    /** FW_VERSION read from the main.py this APK ships, so the label can't go stale. */
+    private val BUNDLED_FW: String by lazy {
+        runCatching {
+            assets.open("main.py").bufferedReader().useLines { lines ->
+                lines.firstNotNullOfOrNull { Regex("^FW_VERSION = \"([^\"]+)\"").find(it)?.groupValues?.get(1) }
+            }
+        }.getOrNull() ?: "?"
+    }
+
+    private val appVersion: String by lazy {
+        runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
+    }
+
     private fun showFirmware() {
         fwLabel.text = when {
-            fw != null -> "Slot firmware v$fw ✓ (this app carries v$BUNDLED_FW)"
+            fw != null && fw == BUNDLED_FW -> "Slot firmware v$fw ✓ (app v$appVersion carries v$BUNDLED_FW)"
+            fw != null -> "Slot firmware v$fw. App v$appVersion carries v$BUNDLED_FW: tap Install controller to update."
             legacyVersion > 0 -> "Older slot program v$legacyVersion. Tap Install controller to update to v$BUNDLED_FW."
             link == null -> "Not connected"
             else -> "Checking…"
         }
-        fwLabel.setTextColor(getColor(if (fw == null && legacyVersion > 0) R.color.warn else R.color.text))
+        fwLabel.setTextColor(getColor(if ((fw == null && legacyVersion > 0) || (fw != null && fw != BUNDLED_FW)) R.color.warn else R.color.text))
     }
 
     /** SYS:BOOTSEL, wait 500 ms, then hand over to Pico Flasher. */
@@ -1551,8 +1565,6 @@ class MainActivity : Activity() {
         private const val POLL_MS = 3000L
         private const val TRIM_MIN = 400
         private const val TRIM_MAX = 2600
-        /** FW_VERSION in the combined/main.py this app ships. */
-        private const val BUNDLED_FW = "2.2.2"
         private val SOUND_CLIPS = listOf(
             "jackpot_siren", "bonus_fanfare", "small_win", "payout_chime", "payout_shower", "near_miss", "loss_tone",
             "reel_start", "reel_tick", "reel_tick2", "reel_stop_1", "reel_stop_2", "reel_stop_3", "reels_stopped",
