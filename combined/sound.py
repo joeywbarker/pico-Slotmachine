@@ -41,7 +41,8 @@ from array import array
 SFX_DIR = "sfx/"
 DEFAULT_BITS = 10            # PWM resolution: 10 -> 122 kHz (clearest on the cabinet), 9 -> 244, 8 -> 488 kHz at 125 MHz
 RAMP = 1024                  # output levels (46 ms) to bring the line between 0 V and mid level
-IDLE_HOLD_S = 8              # keep the carrier at mid this long after the last sound, then switch it off
+IDLE_HOLD_S = 2              # keep the carrier at mid this long after the last sound, then switch it off (less idle hiss)
+RETRIGGER_MS = 60            # the same clip at the same pitch asked for again this soon is ignored (noisy buttons)
 OUT_RATE = 22050             # output levels per second, fixed (2.3.0): every clip is resampled to this rate
 HALF = 2048                  # output levels per half of the ring buffer (93 ms at 22.05 kHz)
 RING_BYTES = HALF * 4        # two halves of 16-bit levels = 8192 bytes
@@ -193,6 +194,10 @@ class Sound:
         self.scratch = bytearray(2048)                # 1024 clip samples read ahead
         self.st = array("i", [0] * 10)                # resampler state, see _resample
         self.semis = 0
+        self.started = 0                              # ticks_ms when the current clip started
+        self.late = 0                                 # refills that came after the DMA had used up the ring
+        self.max_gap = 0                              # longest ms between two refills
+        self.last_fill = None
         raw = bytearray(RING_BYTES * 2)               # carve an 8 KB-aligned ring out of 16 KB
         off = (-uctypes.addressof(raw)) & (RING_BYTES - 1)
         self._raw = raw
@@ -257,6 +262,9 @@ class Sound:
         """semis: pitch in semitones (-12 .. +24); the clip also gets shorter/longer."""
         if not self.on or name in self.missing:
             return
+        if self.f and not queue and name == self.name and semis == self.semis and \
+                time.ticks_diff(time.ticks_ms(), self.started) < RETRIGGER_MS:
+            return                                   # same sound again right away: don't restart it (stutter)
         if self.f:
             if queue:
                 if len(self.next) < QUEUE_MAX:
@@ -267,6 +275,7 @@ class Sound:
         self.next = []
         if not self._open(name, prio, loop, semis):
             return
+        self.started = time.ticks_ms()
         # Start right away: overwrite the half the DMA reaches next.
         p = self._playing_half()
         while p is None and self._running():         # a wipe is running: wait it out (~8 us)
@@ -300,12 +309,12 @@ class Sound:
         time.sleep_ms(20)                            # ~320 levels at 16 kHz: READ should move
         after = p0.read + p1.read
         return ("PWM_CSR=%d,DIV=0x%x,TOP=%d,CC=0x%x,CTR=%d,DMA_CH=%d/%d/%d/%d,ACTIVE=%d,READ_MOVED=%d,"
-                "HALF=%s,TIMER0=0x%x,RAMP=%d,REST=%d,PLAYING=%s" % (
+                "HALF=%s,TIMER0=0x%x,RAMP=%d,REST=%d,PLAYING=%s,LATE=%d,MAXGAP_MS=%d" % (
                     mem32[sl] & 0xFF, mem32[sl + 4] & 0xFFF, mem32[sl + 0x10] & 0xFFFF,
                     mem32[sl + 0x0C] & 0xFFFFFFFF, mem32[sl + 8] & 0xFFFF, p0.channel, p1.channel,
                     self.wipe_ch[0].channel, self.wipe_ch[1].channel, 1 if self._running() else 0,
                     1 if after != before else 0, self._playing_half(), mem32[DMA_TIMER0] & 0xFFFFFFFF,
-                    self.ramp, self.rest[0] | (self.rest[1] << 8), self.name or "-"))
+                    self.ramp, self.rest[0] | (self.rest[1] << 8), self.name or "-", self.late, self.max_gap))
 
     def carrier_khz(self):
         return machine_freq() // (1 << self.bits) // 1000
@@ -326,6 +335,14 @@ class Sound:
                 self._start()
             return
         if p != self.fill_half:
+            now = time.ticks_ms()
+            if self.last_fill is not None:
+                gap = time.ticks_diff(now, self.last_fill)
+                if gap > self.max_gap:
+                    self.max_gap = gap
+                if gap > 2 * HALF * 1000 // OUT_RATE:    # the DMA ran out of fresh sound: a gap was heard
+                    self.late += 1
+            self.last_fill = now
             self._refill(self.fill_half)
             self.fill_half ^= 1
 
