@@ -305,7 +305,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(dp(52), dp(44)).apply { marginStart = dp(8) })
             c.addView(line, lp(top = 10))
             c.addView(label("Carrier (pick the one that whistles least on your amp; Save to Pico Flash keeps it)"), lp(top = 12))
-            grid(c, listOf("122 kHz (clearest)" to "SND:PWM:10", "244 kHz" to "SND:PWM:9", "488 kHz" to "SND:PWM:8"), cols = 3)
+            grid(c, listOf("488 kHz (cleanest)" to "SND:PWM:8", "244 kHz" to "SND:PWM:9", "122 kHz" to "SND:PWM:10"), cols = 3)
         }
 
         // Pachislo game (STANDALONE)

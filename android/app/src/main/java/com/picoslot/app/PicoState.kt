@@ -67,7 +67,7 @@ data class PicoState(
     val dirty: Boolean,
     val continuous: Boolean,
     val soundOn: Boolean? = null,     // null: firmware before 2.1.0 (no cabinet sound)
-    val volume: Int = 2,              // 0-10
+    val volume: Int = 5,              // 0-10
     val audio: String? = null,        // OK, OFF, NOPIN (no sound pin), NOFILES (sound.py missing)
     val attractSound: Boolean? = null, // idle jingle every 2 min; null: firmware before 2.1.4
     val stopMode: String? = null,     // SKILL (STOP buttons) or AUTO (reels stop by themselves); null: firmware before 2.4.0

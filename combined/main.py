@@ -87,7 +87,7 @@ try:
 except Exception:
     _poll = None
 
-FW_VERSION = "2.4.1"
+FW_VERSION = "2.4.2"
 VERSION = 5              # older apps check this with "ping" -> "HELLO picoslot 5"
 
 # "continuous" = 360 degree MG90S (spins forever, no position control)
@@ -172,9 +172,9 @@ MAX_LEDS = 300
 DEFAULT_LEDS = 200
 DEFAULT_BRI = 100          # LED brightness cap 0-255 (100 = ~40%), keeps a full-white frame inside the PSU budget
 CONTINUOUS_SPAN_US = 450   # 360 servos: full-speed pulse distance from the stop pulse
-DEFAULT_VOLUME = 2         # cabinet sound 0-10. Low on purpose: GP14 may go straight into the amp's line input
+DEFAULT_VOLUME = 5         # cabinet sound 0-10. A usable starting level; the 488 kHz carrier avoids amp whistling
 DEFAULT_SPIN_MS = 3_000    # AUTO stop mode: base spin time before the first reel stops
-DEFAULT_PWM_BITS = 10      # sound carrier: 10 = 122 kHz (default, clearest on the cabinet with the RC filter), 9 = 244, 8 = 488 kHz
+DEFAULT_PWM_BITS = 8       # sound carrier: 8 = 488 kHz (default, avoids class-D clock beating), 9 = 244, 10 = 122 kHz
 
 
 def default_trims():
@@ -247,7 +247,7 @@ def load_config():
         cfg["sound_on"] = saved["sound_on"]
     v = saved.get("volume")
     if isinstance(v, int) and 0 <= v <= 10:
-        cfg["volume"] = min(v, DEFAULT_VOLUME) if "pwm_bits" not in saved else v   # 2.1.0 saves start quiet
+        cfg["volume"] = (DEFAULT_VOLUME if v <= 2 else v) if "pwm_bits" not in saved else v
     b = saved.get("pwm_bits")
     if b in (8, 9, 10):
         cfg["pwm_bits"] = b

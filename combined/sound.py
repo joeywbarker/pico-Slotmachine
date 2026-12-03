@@ -2,7 +2,7 @@
 #
 # Plays the 8-22 kHz mono 16-bit WAV clips in sfx/ on the Pico's flash out of ONE GPIO as PWM audio
 # (default GP14) into the cabinet amp's L input, Pico GND to the amp's input ground.
-# Direct wire: keep the volume low (default 2 of 10) because the pin swings the full 3.3 V. Better,
+# Direct wire: start at volume 5 of 10 because the pin swings the full 3.3 V. Better,
 # when parts are at hand:
 #   GP14 -- 4.7 kohm --+-----------> amp L input
 #                      |      |
@@ -10,9 +10,8 @@
 #                      |      |
 #   Pico GND ----------+------+----> amp input ground
 
-# Carrier: with the RC filter in place (GP14 -> ~600 ohm -> amp L, 22 nF L to G) the 122 kHz carrier
-# (10-bit, 1024 levels) sounded clearest on the cabinet, so it is the default. Without the filter a
-# class-D amp (~300 kHz clock) can beat against it and whistle; 488 kHz (8-bit) avoids that. The line
+# Carrier: 488 kHz (8-bit) is the default because it avoids beating against a class-D amp's ~300 kHz clock.
+# 244 kHz (9-bit) and 122 kHz (10-bit) remain available for amps that sound cleaner at those rates. The line
 # is held at 0 V (no carrier at all) whenever nothing has played for IDLE_HOLD_S. It ramps up to mid
 # level over 46 ms before a sound and back down after, so there is no thump.
 # SND:PWM:<8|9|10> picks 488 / 244 / 122 kHz live if one of the others sounds cleaner on your amp.
@@ -39,7 +38,7 @@ import uctypes
 from array import array
 
 SFX_DIR = "sfx/"
-DEFAULT_BITS = 10            # PWM resolution: 10 -> 122 kHz (clearest on the cabinet), 9 -> 244, 8 -> 488 kHz at 125 MHz
+DEFAULT_BITS = 8             # PWM resolution: 8 -> 488 kHz (avoids class-D clock beating), 9 -> 244, 10 -> 122 kHz
 RAMP = 1024                  # output levels (46 ms) to bring the line between 0 V and mid level
 IDLE_HOLD_S = 2              # keep the carrier at mid this long after the last sound, then switch it off (less idle hiss)
 RETRIGGER_MS = 60            # the same clip at the same pitch asked for again this soon is ignored (noisy buttons)
@@ -56,8 +55,8 @@ DMA_TIMER0 = 0x50000000 + (0x440 if _RP2350 else 0x420)
 TREQ_TIMER0 = 0x3B
 TREQ_FORCE = 0x3F            # unpaced (memory to memory)
 # Volume 0-10 -> scale (256 = full scale). Roughly even steps to the ear.
-VOL_SCALE = (0, 4, 8, 14, 22, 34, 50, 72, 105, 160, 256)
-DEFAULT_VOLUME = 2
+VOL_SCALE = (0, 8, 16, 32, 48, 64, 96, 128, 160, 208, 256)
+DEFAULT_VOLUME = 5
 
 
 @micropython.viper
@@ -100,11 +99,12 @@ def _resample(src, dst, st) -> int:
                 x = a - (((0 - x) * f) >> 15)
             else:
                 x = a + ((x * f) >> 15)
-            v = x * vol
-            if v < 0:                     # shift the magnitude so the result never depends on signed >>
-                v = mid - ((0 - v) >> shift)
+            v = (x * vol) >> 8
+            v = (v * mid) >> 15
+            if x < 0:
+                v = mid - (0 - v)
             else:
-                v = mid + (v >> shift)
+                v = mid + v
             if v < 1:
                 v = 1
             elif v > top:
